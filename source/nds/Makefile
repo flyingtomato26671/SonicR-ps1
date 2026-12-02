@@ -97,9 +97,15 @@ LIBS     := -Wl,--start-group -lfat -lnds9 $(NDS_LIBS) -Wl,--end-group -lm
 
 all: $(OUTPUT).nds
 
-# The .nds packaging rule (%.nds: %.elf, using GAME_TITLE etc.) comes from
-# ds.mk / ds_rules, so it follows whichever libnds is installed.
+# Packaging: ndstool wraps the ARM9 ELF and the default ARM7 binary into the .nds. (ds.mk / ds_rules did not supply a
+# %.nds rule on the libnds 2.0.2 install this was tried on, so the rule is explicit.) Override NDSTOOL / ARM7_ELF if
+# yours are elsewhere; the title and icon are the defaults.
+NDSTOOL  ?= ndstool
+ARM7_ELF ?= $(firstword $(wildcard $(DEVKITPRO)/calico/bin/ds7_maine.elf $(DEVKITPRO)/calico/bin/ds7*.elf))
+
 $(OUTPUT).nds: $(OUTPUT).elf
+	@test -n "$(ARM7_ELF)" || { echo "No ARM7 binary found under $(DEVKITPRO)/calico/bin: set ARM7_ELF=<path to ds7_*.elf>"; exit 1; }
+	$(NDSTOOL) -c $@ -9 $< -7 $(ARM7_ELF)
 
 $(OUTPUT).elf: $(OBJS) | $(BUILDDIR)
 	$(CC) $(LDFLAGS) $(OBJS) $(LIBPATHS) $(LIBS) -o $@

@@ -1,7 +1,7 @@
 /**
  * sound_stub_nds.c — silent audio for the Nintendo DS (phase N0b); the driver is phase N4 (libnds/maxmod).
  *
- * The shared sound logic (sound/*.c) runs on the oracle's silent mixer (oracle/sdl_fake.c) as on the host twin. What
+ * The shared sound logic (the sound directory) runs on the oracle's silent mixer (oracle/sdl_fake.c) as on the host twin. What
  * the PlayStation console supplies below it is the SPU / CD-audio layer (source/ps1/audio/sr_sound.h) and the CD
  * pause calls; all empty here.
  */
