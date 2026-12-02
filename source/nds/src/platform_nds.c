@@ -221,15 +221,23 @@ static void stagePause(void)
     for (volatile unsigned i = 0; i < 12000000u; i++) { }
 }
 
+/* Bisection aid: make EXTRA_CFLAGS=-DNDS_HALT_AFTER=N stops the boot after stage N (0 = before stage 1) and idles. */
+#ifdef NDS_HALT_AFTER
+#define STAGE_HALT(n) do { if ((n) == NDS_HALT_AFTER) { if ((n) > 0) iprintf("halted after stage %d\n", (n)); for (;;) { } } } while (0)
+#else
+#define STAGE_HALT(n) do { } while (0)
+#endif
+
 static int gameEntry(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    iprintf("stage 4: game on its own stack\n"); stagePause();
+    iprintf("stage 4: game on its own stack\n"); stagePause(); STAGE_HALT(4);
     return sr_game_main(0, NULL);
 }
 
 int main(void)
 {
+    STAGE_HALT(0);
     defaultExceptionHandler();
     irqEnable(IRQ_VBLANK);
 
@@ -237,15 +245,15 @@ int main(void)
     videoSetMode(MODE_0_3D);
     videoSetModeSub(MODE_0_2D);
     consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
-    iprintf("Sonic R DS (N0b)\nstage 1: video up\n"); stagePause();
+    iprintf("Sonic R DS (N0b)\nstage 1: video up\n"); stagePause(); STAGE_HALT(1);
 
     tick_timer_start();
-    iprintf("stage 2: timers up\n"); stagePause();
+    iprintf("stage 2: timers up\n"); stagePause(); STAGE_HALT(2);
 
     if (!fatInitDefault()) {
         sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr.");
     }
-    iprintf("stage 3: card ok\n"); stagePause();
+    iprintf("stage 3: card ok\n"); stagePause(); STAGE_HALT(3);
 
     return callOnStack(gameEntry);
 }

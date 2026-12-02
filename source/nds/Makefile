@@ -84,7 +84,7 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
           -DDATA_DIR='"fat:/sonicr"' \
           -I$(NDS_SRCDIR) -I../sdl/src -I../sdl/src/sound -I../sdl/src/input \
           -I../sdl/oracle/shim -I../sdl/oracle -I../sdl/twin -I../ps1 -I../ps1/game \
-          -I$(LIBNDS)/include
+          -I$(LIBNDS)/include $(EXTRA_CFLAGS)
 
 LDFLAGS := $(NDS_SPECS) -g $(ARCH) -mthumb -mthumb-interwork \
            -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map
