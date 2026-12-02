@@ -215,10 +215,16 @@ static int callOnStack(int (*fn)(int, char **))
     return r;
 }
 
+/* Boot stages stay readable for about a second before the next step (a crash screen replaces the text). */
+static void stagePause(void)
+{
+    for (volatile unsigned i = 0; i < 12000000u; i++) { }
+}
+
 static int gameEntry(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    iprintf("stage 4: game on its own stack\n");
+    iprintf("stage 4: game on its own stack\n"); stagePause();
     return sr_game_main(0, NULL);
 }
 
@@ -231,15 +237,15 @@ int main(void)
     videoSetMode(MODE_0_3D);
     videoSetModeSub(MODE_0_2D);
     consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
-    iprintf("Sonic R DS (N0b)\nstage 1: video up\n");
+    iprintf("Sonic R DS (N0b)\nstage 1: video up\n"); stagePause();
 
     tick_timer_start();
-    iprintf("stage 2: timers up\n");
+    iprintf("stage 2: timers up\n"); stagePause();
 
     if (!fatInitDefault()) {
         sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr.");
     }
-    iprintf("stage 3: card ok\n");
+    iprintf("stage 3: card ok\n"); stagePause();
 
     return callOnStack(gameEntry);
 }
