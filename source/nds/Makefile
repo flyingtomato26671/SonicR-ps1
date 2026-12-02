@@ -31,6 +31,7 @@ ifneq ($(wildcard $(DEVKITPRO)/calico/share/ds9.specs),)
   NDS_INC   := -I$(DEVKITPRO)/calico/include
   NDS_LIBP  := -L$(DEVKITPRO)/calico/lib
   NDS_DEFS  := -D__NDS__
+  NDS_LIBS  := -lcalico_ds9
   ifneq ($(wildcard $(DEVKITPRO)/calico/share/ds.mk),)
     include $(DEVKITPRO)/calico/share/ds.mk
   endif
@@ -40,6 +41,7 @@ else
   NDS_INC   :=
   NDS_LIBP  :=
   NDS_DEFS  :=
+  NDS_LIBS  :=
 endif
 
 NDS_SRCDIR := src
@@ -85,7 +87,9 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
 LDFLAGS := $(NDS_SPECS) -g $(ARCH) -mthumb -mthumb-interwork \
            -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map
 LIBPATHS := -L$(LIBNDS)/lib $(NDS_LIBP)
-LIBS     := -lfat -lnds9 -lm
+# calico (libnds 2.x base: threads, block devices, keypad, ...) is a dependency of
+# libnds9 and libfat; the group makes the order of the three irrelevant.
+LIBS     := -Wl,--start-group -lfat -lnds9 $(NDS_LIBS) -Wl,--end-group -lm
 
 .PHONY: all clean host-check
 
