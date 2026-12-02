@@ -19,11 +19,23 @@ ifeq ($(strip $(DEVKITARM)),)
 $(error "Set DEVKITARM first: export DEVKITARM=<path to>/devkitARM")
 endif
 
-# base_tools (pulled in by ds_rules) puts devkitARM on PATH and defines CC.
-include $(DEVKITARM)/ds_rules
-
 export DEVKITPRO ?= $(abspath $(DEVKITARM)/..)
 LIBNDS     ?= $(DEVKITPRO)/libnds
+
+# Two libnds layouts exist. libnds 2.x (calico) keeps its rules and specs under
+# $(DEVKITPRO)/calico; the old one has ds_rules in devkitARM. Use calico when present.
+ifneq ($(wildcard $(DEVKITPRO)/calico/ds_rules),)
+  include $(DEVKITARM)/base_rules
+  include $(DEVKITPRO)/calico/ds_rules
+  NDS_SPECS := -specs=$(DEVKITPRO)/calico/share/ds9.specs
+  NDS_INC   := -I$(DEVKITPRO)/calico/include
+  NDS_LIBP  := -L$(DEVKITPRO)/calico/lib
+else
+  include $(DEVKITARM)/ds_rules
+  NDS_SPECS := -specs=ds_arm9.specs
+  NDS_INC   :=
+  NDS_LIBP  :=
+endif
 
 NDS_SRCDIR := src
 SDL_SRCDIR := ../sdl/src
@@ -52,7 +64,10 @@ ARCH   := -march=armv5te -mtune=arm946e-s
 
 # No -ffast-math: the shared logic is checked against the PC reference and
 # must keep IEEE behaviour (see docs/nds/plan.md, "Numerics").
+# The specs file is given when compiling too, not only when linking: nds.h
+# checks the platform macros the specs define (libnds 2.x).
 CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
+          $(NDS_SPECS) $(NDS_INC) \
           -fomit-frame-pointer -ffunction-sections -fdata-sections -fno-common \
           -Wall -Wno-unused -Wno-parentheses -Wno-strict-aliasing \
           -Wno-unused-result -Wno-misleading-indentation -Wno-array-bounds \
@@ -62,9 +77,9 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
           -DDATA_DIR='"fat:/sonicr"' \
           -I$(NDS_SRCDIR) -I$(SDL_SRCDIR) -I$(LIBNDS)/include
 
-LDFLAGS := -specs=ds_arm9.specs -g $(ARCH) -mthumb -mthumb-interwork \
+LDFLAGS := $(NDS_SPECS) -g $(ARCH) -mthumb -mthumb-interwork \
            -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map
-LIBPATHS := -L$(LIBNDS)/lib
+LIBPATHS := -L$(LIBNDS)/lib $(NDS_LIBP)
 LIBS     := -lfat -lnds9 -lm
 
 .PHONY: all clean host-check

@@ -57,4 +57,5 @@ tarjeta no se detecta, `platform_init` devuelve error y el juego sale: es el pri
 | no encuentra `ds_rules` | `DEVKITARM` apunta a un sitio equivocado |
 | error en `TIMER_*`, `scanKeys`, `fatInitDefault`, `glInit` | cambio de nombre en tu versión de libnds (arreglo de una línea en `source/nds/src/platform_nds.c`) |
 | `make` compila pero no genera `.nds` | la regla `%.nds` de tu `ds_rules` difiere; pega el final de la salida |
+| `#error "This header file is only for NDS ARM9 or ARM7"` / `calico.h: No such file` | libnds 2.x (calico) necesita su archivo de specs también al compilar; el Makefile lo usa si existe `$DEVKITPRO/calico/ds_rules` (comprueba que exista). Si sigue fallando, pega el comando completo de `gcc` que muestra `make` |
 | pantalla negra sin error | esperado en N0 |
