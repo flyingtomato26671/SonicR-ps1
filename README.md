@@ -53,3 +53,8 @@ If you sell this, I hope all the bad things in life happen to you and only to yo
 ## PlayStation port (this fork)
 
 The PlayStation build guide and PS1-specific credits are kept separate from the original PC/Dreamcast project README. See **[Build Sonic R for PlayStation](docs/ps1/build.md)**.
+
+
+## Nintendo DS port (work in progress)
+
+A DS port is being developed on the `nds` branch of this fork: see **[docs/nds/plan.md](docs/nds/plan.md)**. It is not part of the original project.

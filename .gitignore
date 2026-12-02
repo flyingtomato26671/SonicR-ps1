@@ -52,3 +52,9 @@ source/ps1/build/
 
 # Python bytecode
 __pycache__/
+
+# --- Nintendo DS port ---
+source/nds/build/
+*.nds
+*.arm9
+*.sav
