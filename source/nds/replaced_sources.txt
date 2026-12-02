@@ -1,9 +1,0 @@
-render_track_sdl.c
-r_gl_backend.c
-render_gl.c
-platform/platform_sdl.c
-sound/music_sdl.c
-sound/sfx_sdl.c
-sound/music_rwops.c
-sound/adp.c
-sound/adx.c

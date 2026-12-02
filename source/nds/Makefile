@@ -4,16 +4,19 @@
 #   export DEVKITARM=$DEVKITPRO/devkitARM
 #   make -C source/nds            # -> source/nds/build/sonicr.nds
 #
-# The game logic is shared with the SDL build (../sdl/src). Files the DS
-# replaces are listed in replaced_sources.txt (one path per line, relative to
-# ../sdl/src); the network stack (net/) and the GLES2 backend (gles2/) are
-# left out entirely. The DS versions live in src/.
+# The DS builds the game the way the PlayStation console does (plan D4 / D9):
+# SONICR_PS1 + SONICR_PS1_CONSOLE + SR_NODRAW, from
+#   - the host twin's file set and its null stand-ins (../sdl: twin-files / twin-nulls),
+#   - the oracle's silent mixer (oracle/sdl_fake.c) and src/hud_full.c,
+#   - the PlayStation port's portable C (../ps1: sr_imath.c, pack_core.c, game/sr_course.c),
+#   - the DS's own files (src/: platform, draw and sound stand-ins).
+# tools/nds/host_check.sh compiles and links the same set on a PC.
 #
 # Game data is NOT part of the ROM: copy your own Sonic R data folder to
 # fat:/sonicr on the flash card (or the emulator's virtual SD card).
 #
-# Status: phase N0 (docs/nds/plan.md). Never built against a real devkitARM
-# yet: the first build may need small fixes.
+# Status: phase N0b (docs/nds/plan.md). Compiles against devkitARM + libnds 2.0.2;
+# the link of the PC data layout overflowed the ARM9's 3.5 MB (this set does not).
 
 ifeq ($(strip $(DEVKITARM)),)
 $(error "Set DEVKITARM first: export DEVKITARM=<path to>/devkitARM")
@@ -45,7 +48,6 @@ else
 endif
 
 NDS_SRCDIR := src
-SDL_SRCDIR := ../sdl/src
 BUILDDIR   := build
 TARGET     := sonicr
 OUTPUT     := $(BUILDDIR)/$(TARGET)
@@ -54,25 +56,23 @@ GAME_TITLE     := Sonic R
 GAME_SUBTITLE1 := Nintendo DS port
 GAME_SUBTITLE2 := fan port, not for sale
 
-# Shared sources: everything in ../sdl/src except net/, gles2/ and the files
-# the DS replaces.
-SDL_REPLACED := $(addprefix $(SDL_SRCDIR)/,$(shell grep -v '^$$' replaced_sources.txt))
-SDL_ALL_C    := $(shell find $(SDL_SRCDIR) -name '*.c' -not -path '*/net/*' -not -path '*/gles2/*')
-SDL_C        := $(filter-out $(SDL_REPLACED),$(SDL_ALL_C))
-NDS_C        := $(shell find $(NDS_SRCDIR) -name '*.c')
+# Source lists. SDL_C: paths relative to ../sdl (src/..., twin/..., oracle/...), as the twin's Makefile names them.
+SDL_C := $(shell $(MAKE) -s -C ../sdl PS1SIM=1 NODRAW=1 twin-files) \
+         $(filter-out %null_oracle.c,$(shell $(MAKE) -s -C ../sdl PS1SIM=1 NODRAW=1 twin-nulls)) \
+         oracle/sdl_fake.c src/hud_full.c
+PS1_C := sr_imath.c pack_core.c game/sr_course.c
+NDS_C := $(shell find $(NDS_SRCDIR) -name '*.c')
 
-# Object paths mirror source paths under build/ (the leading ../ is dropped
-# for the shared sources: ../sdl/src/X.c -> build/sdl/src/X.o).
-SDL_OBJS := $(patsubst ../%.c,$(BUILDDIR)/%.o,$(SDL_C))
+# Objects mirror the source paths under build/{sdl,ps1,nds}/.
+SDL_OBJS := $(patsubst %.c,$(BUILDDIR)/sdl/%.o,$(SDL_C))
+PS1_OBJS := $(patsubst %.c,$(BUILDDIR)/ps1/%.o,$(PS1_C))
 NDS_OBJS := $(patsubst %.c,$(BUILDDIR)/nds/%.o,$(NDS_C))
-OBJS     := $(SDL_OBJS) $(NDS_OBJS)
+OBJS     := $(SDL_OBJS) $(PS1_OBJS) $(NDS_OBJS)
 
 ARCH   := -march=armv5te -mtune=arm946e-s
 
-# No -ffast-math: the shared logic is checked against the PC reference and
-# must keep IEEE behaviour (see docs/nds/plan.md, "Numerics").
-# The specs file is given when compiling too, not only when linking: nds.h
-# checks the platform macros the specs define (libnds 2.x).
+# SONICR_PS1: the shared logic without floating point (sr_imath), pools at the PlayStation's measured capacities.
+# The specs file is given when compiling too, not only when linking: nds.h checks the platform macros the specs define.
 CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
           $(NDS_SPECS) $(NDS_INC) $(NDS_DEFS) \
           -fomit-frame-pointer -ffunction-sections -fdata-sections -fno-common \
@@ -80,9 +80,11 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
           -Wno-unused-result -Wno-misleading-indentation -Wno-array-bounds \
           -Wno-maybe-uninitialized -Wno-type-limits -Wno-stringop-overflow \
           -Wno-unused-but-set-variable -Wno-implicit-fallthrough -Wno-pointer-sign \
-          -DARM9 -DSONICR_SDL -DSONICR_NDS -DSONICR_FLOAT32 \
+          -DARM9 -DSONICR_SDL -DSONICR_PS1 -DSONICR_PS1_CONSOLE -DSR_NODRAW -DSONICR_NDS \
           -DDATA_DIR='"fat:/sonicr"' \
-          -I$(NDS_SRCDIR) -I$(SDL_SRCDIR) -I$(LIBNDS)/include
+          -I$(NDS_SRCDIR) -I../sdl/src -I../sdl/src/sound -I../sdl/src/input \
+          -I../sdl/oracle/shim -I../sdl/oracle -I../sdl/twin -I../ps1 -I../ps1/game \
+          -I$(LIBNDS)/include
 
 LDFLAGS := $(NDS_SPECS) -g $(ARCH) -mthumb -mthumb-interwork \
            -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map
@@ -96,7 +98,7 @@ LIBS     := -Wl,--start-group -lfat -lnds9 $(NDS_LIBS) -Wl,--end-group -lm
 all: $(OUTPUT).nds
 
 # The .nds packaging rule (%.nds: %.elf, using GAME_TITLE etc.) comes from
-# ds_rules, so it follows whichever libnds is installed.
+# ds.mk / ds_rules, so it follows whichever libnds is installed.
 $(OUTPUT).nds: $(OUTPUT).elf
 
 $(OUTPUT).elf: $(OBJS) | $(BUILDDIR)
@@ -106,6 +108,10 @@ $(BUILDDIR):
 	mkdir -p $(BUILDDIR)
 
 $(BUILDDIR)/sdl/%.o: ../sdl/%.c | $(BUILDDIR)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILDDIR)/ps1/%.o: ../ps1/%.c | $(BUILDDIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 

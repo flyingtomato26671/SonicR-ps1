@@ -1,16 +1,16 @@
 # source/nds — the Nintendo DS program
 
-Phase N0 of the DS port (`docs/nds/plan.md`): the program builds from the shared game logic in `../sdl/src` plus the
-files here, and is meant to boot to a blank screen. It draws nothing and plays nothing yet.
+The DS builds the game the way the PlayStation console does (`docs/nds/plan.md`, D4 / D9): shared logic as
+`SONICR_PS1` + `SONICR_PS1_CONSOLE` + `SR_NODRAW`, the host twin's files and null drawing, and the PS1 port's
+portable C. Nothing draws or plays yet.
 
 | File | Role |
 |---|---|
-| `Makefile` | devkitARM + libnds, ARM9 only (`export DEVKITARM=...`, `make`) |
-| `replaced_sources.txt` | shared files the DS replaces (read by the Makefile and by `tools/nds/host_check.sh`) |
-| `src/platform_nds.c` | `platform.h` on libnds: video mode, buttons, timers, FAT |
-| `src/render_stub_nds.c` | blank `R_*` renderer, replaced by the GX backend in N1 |
-| `src/sound_stub_nds.c` | silent audio, replaced in N3 |
-| `src/net_stub_nds.c` | "no network": the DS port has no online play |
+| `Makefile` | devkitARM + libnds 2.x (calico) or the old layout, ARM9 only |
+| `src/platform_nds.c` | `platform.h` + the console hooks (`sr_console.h`) on libnds: clock, pad, course arena, stop screen, `main()` |
+| `src/render_stub_nds.c` | draw-side stand-ins (R_* state, front end, HUD quads), replaced by the GX backend in N1a |
+| `src/sound_stub_nds.c` | silent audio and card, replaced in N4 |
+| `src/srbuild.h` | the PS1 build's generated header, constant here |
 
-Not built against a real devkitARM yet. `make host-check` (no devkitPro needed) verifies the symbol set.
+`make host-check` (no devkitPro) compiles and links the same 82 files on a PC and fails on any symbol nothing provides.
 Your own Sonic R data goes on the card at `fat:/sonicr`; it is never committed here.

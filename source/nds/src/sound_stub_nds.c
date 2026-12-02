@@ -1,35 +1,35 @@
 /**
- * sound_stub_nds.c — silent audio layer for the Nintendo DS port (phase N0).
+ * sound_stub_nds.c — silent audio for the Nintendo DS (phase N0b); the driver is phase N4 (libnds/maxmod).
  *
- * Provides the sound symbols the shared game references and the DS build
- * replaces (sound/sfx_sdl.c, music_sdl.c, music_rwops.c, adp.c, adx.c). The
- * game runs silent. Phase N2 replaces this with a libnds/maxmod driver.
- *
- * The CD-audio entry points keep the Dreamcast layer's contract
- * (source/dc/src/music_dc.c): OpenCDDevice reports success and sets
- * g_mciDeviceId, GetLogicalCDTrack returns 0 when nothing plays.
+ * The shared sound logic (sound/*.c) runs on the oracle's silent mixer (oracle/sdl_fake.c) as on the host twin. What
+ * the PlayStation console supplies below it is the SPU / CD-audio layer (source/ps1/audio/sr_sound.h) and the CD
+ * pause calls; all empty here.
  */
 
-extern int g_mciDeviceId;   /* sonicr_globals.h */
+#include "sonicr_functions.h"
 
-/* ---- sound effects ---- */
+/* ---- CD audio ---- */
+void PauseCD(void) {}
+void ResumeCD(void) {}
+int RunningFromSlowMedia(void) { return 0; }
+void sr_cdaHalt(void) {}
+void sr_cdaPlay(int track, int loop) { (void)track; (void)loop; }
+void sr_cdaVolume(int volume) { (void)volume; }
 
-void InitDirectSound(void)                              { }
-void CloseDirectSound(void)                             { }
-void LoadSoundEffect(const char *filename, int slot)    { (void)filename; (void)slot; }
-void PlaySoundEffect(int soundCmd, int distance, int freqParam)
-{
-    (void)soundCmd; (void)distance; (void)freqParam;
-}
-void SFX_SetVolume(int slot, int dsVolume)              { (void)slot; (void)dsVolume; }
-void SFX_Stop(int slot)                                 { (void)slot; }
+/* ---- sound effects (the console's SPU voices) ---- */
+void sr_sndInit(void) {}
+void sr_sndHalt(int slot) { (void)slot; }
+void sr_sndPlay(int slot, int loops) { (void)slot; (void)loops; }
+void sr_sndPan(int slot, int left, int right) { (void)slot; (void)left; (void)right; }
+void sr_sndVolume(int slot, int volume) { (void)slot; (void)volume; }
+void sr_sndVoice(int slot, int freqHz, int gain256, int loop) { (void)slot; (void)freqHz; (void)gain256; (void)loop; }
+void sr_sndVoiceFreq(int slot, int freqHz) { (void)slot; (void)freqHz; }
+void sr_sndVoiceGain(int slot, int gain256) { (void)slot; (void)gain256; }
+void sr_sndClipLoad(int clip) { (void)clip; }
+void sr_sndClipPlay(void) {}
+void sr_sndClipStop(void) {}
+long sr_sndWavLen(const char *path) { (void)path; return 0; }
 
-/* ---- music / CD audio ---- */
-
-int  OpenCDDevice(void)                                 { g_mciDeviceId = 1; return 1; }
-void CloseCDDevice(void)                                { }
-void StopCD(void)                                       { }
-int  GetLogicalCDTrack(void)                            { return 0; }
-void UpdateCDPlayback(int trackNum)                     { (void)trackNum; }
-void Music_SetVolume(int level)                         { (void)level; }
-void Music_SetDucked(int ducked)                        { (void)ducked; }
+/* ---- memory card (the console's save layer, source/ps1/save/) ---- */
+int sr_cardCloseOK(void) { return 1; }
+void sr_cardDropCaches(void) {}

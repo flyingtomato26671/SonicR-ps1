@@ -1,81 +1,60 @@
 #!/bin/bash
-# host_check.sh — symbol census for the Nintendo DS port. Host only: needs gcc,
-# nm-compatible linker output, no devkitPro.
+# host_check.sh — symbol check of the Nintendo DS build, host only (gcc and make; no devkitPro).
 #
-# It compiles every shared source the DS build keeps (source/sdl/src minus
-# net/, gles2/ and source/nds/replaced_sources.txt) plus the DS stub files, links
-# them with the host linker, and fails if any symbol is left undefined other than
-# the ones platform_nds.c provides. Run it after touching shared code or the DS
-# stubs: a new undefined symbol means a stub (or the platform layer) is missing.
+# The DS compiles the shared game as the PlayStation console does (SONICR_PS1 + SONICR_PS1_CONSOLE + SR_NODRAW): the
+# host twin's file set and null stand-ins (`make -C source/sdl PS1SIM=1 NODRAW=1 twin-files / twin-nulls`), the
+# oracle's silent mixer (oracle/sdl_fake.c), hud_full.c, the PS1 port's portable C (sr_imath.c, pack_core.c,
+# game/sr_course.c) and the DS files in source/nds/src. This script compiles exactly that, links it with the host
+# linker, and fails if a symbol other than the libnds functions of tools/nds/shim is left undefined, or defined twice.
+# It also prints the static memory of the set (data + bss), the number the first real link hit (plan D4).
+# It cannot check libnds names, ARM code or running anything: `make -C source/nds` does the first two.
 #
-# What it cannot check: libnds API names, ARM code generation, anything that
-# needs the real toolchain. That is the job of `make -C source/nds`.
-#
-#   tools/nds/host_check.sh            (JOBS=8 CC=gcc by default)
-
+#   tools/nds/host_check.sh        (JOBS=8 CC=gcc)
 set -uo pipefail
-
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SDL="$ROOT/source/sdl/src"
-NDS="$ROOT/source/nds"
-CC="${CC:-gcc}"
-JOBS="${JOBS:-8}"
-
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+SDL="$ROOT/source/sdl"; PS1="$ROOT/source/ps1"; NDS="$ROOT/source/nds"; SHIM="$ROOT/tools/nds/shim"
+CC="${CC:-gcc}"; JOBS="${JOBS:-8}"
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/obj"
 
-CFLAGS=(-std=gnu11 -O0 -w -DSONICR_SDL -DSONICR_NDS -DSONICR_FLOAT32
-        "-DDATA_DIR=\"fat:/sonicr\"" -I"$SDL" -I"$NDS/src")
+# source list: "<root-dir>|<path relative to it>"
+{
+  for f in $(make -s -C "$SDL" PS1SIM=1 NODRAW=1 twin-files) \
+           $(make -s -C "$SDL" PS1SIM=1 NODRAW=1 twin-nulls | tr ' ' '\n' | grep -v null_oracle) \
+           oracle/sdl_fake.c src/hud_full.c; do echo "$SDL|$f"; done
+  for f in sr_imath.c pack_core.c game/sr_course.c; do echo "$PS1|$f"; done
+  for f in $(cd "$NDS" && find src -name '*.c' | sort); do echo "$NDS|$f"; done
+} | sort -u > "$WORK/list.txt"
 
-# Kept shared sources.
-(cd "$SDL" && find . -name '*.c' -not -path './net/*' -not -path './gles2/*' \
-    | sed 's|^\./||' | sort) > "$WORK/all.txt"
-grep -vxF -f "$NDS/replaced_sources.txt" "$WORK/all.txt" > "$WORK/kept.txt" || true
-EXPECT=$(wc -l < "$WORK/kept.txt")
+INC=(-I"$NDS/src" -I"$SDL/src" -I"$SDL/src/sound" -I"$SDL/src/input" -I"$SDL/oracle/shim" -I"$SDL/oracle"
+     -I"$SDL/twin" -I"$PS1" -I"$PS1/game")
+DEF=(-DSONICR_SDL -DSONICR_PS1 -DSONICR_PS1_CONSOLE -DSR_NODRAW -DSONICR_NDS "-DDATA_DIR=\"fat:/sonicr\"")
+# The PS1 headers assert struct sizes for a 32-bit target (front.h: sizeof(SrFrontModel) == 88). This host is 64-bit, so
+# the asserts are compiled out here; the ARM build (make -C source/nds) is where they are checked, pointers being 32 bits.
+DEF+=("-D_Static_assert(a,b)=")
 
-i=0
-while read -r f; do
-    [ -n "$f" ] || continue
-    "$CC" "${CFLAGS[@]}" -c "$SDL/$f" -o "$WORK/obj/s_$(echo "$f" | tr / _).o" 2>"$WORK/err_$i.txt" &
-    i=$((i + 1))
-    if (( i % JOBS == 0 )); then wait; fi
-done < "$WORK/kept.txt"
+i=0; N=$(wc -l < "$WORK/list.txt")
+while IFS='|' read -r base f; do
+    o="$WORK/obj/$(echo "$base/$f" | md5sum | cut -c1-12).o"
+    extra=(); [ "$f" = "src/platform_nds.c" ] && [ "$base" = "$NDS" ] && extra=(-I"$SHIM")
+    "$CC" -std=gnu11 -O1 -w "${INC[@]}" "${extra[@]}" "${DEF[@]}" -c "$base/$f" -o "$o" 2>"$o.err" || echo "$f" >> "$WORK/fail.txt" &
+    i=$((i + 1)); (( i % JOBS == 0 )) && wait
+done < "$WORK/list.txt"
 wait
-
-# DS stubs (everything in source/nds/src except the libnds platform layer).
-for f in net_stub_nds render_stub_nds sound_stub_nds; do
-    EXPECT=$((EXPECT + 1))
-    "$CC" "${CFLAGS[@]}" -Wall -Wextra -c "$NDS/src/$f.c" -o "$WORK/obj/n_$f.o" || true
-done
-
-GOT=$(ls "$WORK"/obj/*.o 2>/dev/null | wc -l)
-if [ "$GOT" -ne "$EXPECT" ]; then
-    echo "FAIL: compiled $GOT of $EXPECT sources. Errors:"
-    cat "$WORK"/err_*.txt | head -40
+if [ -s "$WORK/fail.txt" ]; then
+    echo "FAIL: did not compile: $(tr '\n' ' ' < "$WORK/fail.txt")"
+    cat "$WORK"/obj/*.err | grep -E "error" | head -20
     exit 1
 fi
-echo "compiled $GOT sources ($((GOT - 3)) shared + 3 DS stubs)"
+echo "compiled $N sources"
 
-# Link and read what is missing / duplicated.
-"$CC" -o "$WORK/check" "$WORK"/obj/*.o -lm \
-    -Wl,--unresolved-symbols=report-all 2>"$WORK/link.txt" || true
-
+"$CC" -o "$WORK/check" "$WORK"/obj/*.o -lm -Wl,--unresolved-symbols=report-all 2>"$WORK/link.txt" || true
 if grep -qi "multiple definition" "$WORK/link.txt"; then
-    echo "FAIL: duplicate definitions (a stub duplicates shared code):"
-    grep -i "multiple definition" "$WORK/link.txt" | sort -u | head -20
-    exit 1
+    echo "FAIL: defined twice:"; grep -i "multiple definition" "$WORK/link.txt" | sort -u | head -20; exit 1
 fi
-
-# Provided by platform_nds.c (not linkable on the host).
-ALLOWED='^(platform_[a-z_0-9]+|s_keystate|SDL_GetTicks)$'
-grep -o "undefined reference to \`[^']*'" "$WORK/link.txt" \
-    | sed "s/undefined reference to \`//; s/'$//" | sort -u > "$WORK/undef.txt"
-grep -Ev "$ALLOWED" "$WORK/undef.txt" > "$WORK/unexpected.txt" || true
-
-if [ -s "$WORK/unexpected.txt" ]; then
-    echo "FAIL: symbols no DS file provides:"
-    sed 's/^/  /' "$WORK/unexpected.txt"
-    exit 1
-fi
-echo "OK: only platform_nds.c symbols remain undefined ($(wc -l < "$WORK/undef.txt"))"
+ALLOWED='^(defaultExceptionHandler|irqEnable|lcdMainOnTop|videoSetMode|videoSetModeSub|swiWaitForVBlank|scanKeys|keysHeld|consoleDemoInit|iprintf|fatInitDefault|nds_shim_reg)$'
+grep -o "undefined reference to \`[^']*'" "$WORK/link.txt" | sed "s/undefined reference to \`//; s/'$//" | sort -u > "$WORK/undef.txt"
+grep -Ev "$ALLOWED" "$WORK/undef.txt" > "$WORK/bad.txt" || true
+if [ -s "$WORK/bad.txt" ]; then echo "FAIL: nothing provides:"; sed 's/^/  /' "$WORK/bad.txt"; exit 1; fi
+echo "OK: only libnds functions remain undefined ($(wc -l < "$WORK/undef.txt"))"
+size -t "$WORK"/obj/*.o | tail -1 | awk '{printf "static memory of the set: code %d, data %d, bss %d bytes (data+bss %.0f KiB; was 7.3 MiB with the PC layout)\n", $1,$2,$3,($2+$3)/1024}'

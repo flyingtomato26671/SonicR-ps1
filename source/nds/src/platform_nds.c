@@ -1,65 +1,54 @@
 /**
- * platform_nds.c — Nintendo DS (ARM9, libnds) implementation of platform.h
+ * platform_nds.c — Nintendo DS (ARM9, libnds 2.x / calico) side of the game.
  *
- * Phase N0 (bring-up): video mode, input, timing, FAT file system. Mirrors
- * the Dreamcast layer (source/dc/src/platform_dc.c): one pad in slot 0, the
- * same 7-button index space, direction bits at fixed positions, action
- * buttons routed through the per-slot remap table.
+ * The DS builds the game the way the PlayStation console does (plan D4 / D9): the shared logic as SONICR_PS1 +
+ * SONICR_PS1_CONSOLE + SR_NODRAW (pools at measured capacities, no floating point, course / racers / sky from
+ * host-converted packs), with the twin's null stand-ins for drawing. This file is the DS counterpart of
+ * source/ps1/game/platform_ps1.c (platform.h) and of the console hooks of source/ps1/game/sr_console.h.
  *
- * NOT YET COMPILED against libnds (no devkitARM in the authoring environment).
- * The libnds names used here are the long-stable ones (scanKeys, keysHeld,
- * fatInitDefault, TIMER_*, videoSetMode); fix any drift on the first build.
+ * Differences from the console, on purpose:
+ *   - no fiber: libfat reads block, so the game runs on the main stack; sr_game_main() is called from main();
+ *   - a real clock (two cascaded timers), not the console's virtual one; platform_frame() waits out the 33 ms frame
+ *     on vertical blanks;
+ *   - pad 1 only, from the DS keys (mapping in docs/nds/controls.md).
+ *
+ * Not yet run on a DS or an emulator: the libnds names are the long-stable ones (timers, scanKeys, fatInitDefault,
+ * consoleDemoInit, iprintf); tools/nds/host_check.sh compiles this file against a shim of exactly those names.
  */
 
 #include <nds.h>
 #include <fat.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "platform.h"
-#include "pad_bits.h"      /* PAD_LEFT / PAD_UP / ... */
-
-/* Globals owned by the shared game code (see source/dc/src/platform_dc.c). */
-extern unsigned char g_keyPressState[320];
-extern short g_joystickConfigWords[];
-extern char g_joystickSlots[4][282];
-extern short g_joystickDeviceFlags[8];
-extern char g_joystickDeviceNames[4][260];
-
-/* main.c reads the keyboard state from here (platform_sdl.c defines it). The
- * DS has no keyboard; it stays all-zero. */
-unsigned char s_keystate[256];
-
-#define MAX_GAMEPADS        4
-#define JOY_BUTTONS_PER_SLOT 80
-#define JOY_CFG_MAX         32
-#define NDS_BUTTONS_PER_PAD 7
-#define NDS_PAD_NAME        "Nintendo DS"
+#include "pad_bits.h"
+#include "sonicr_types.h"
+#include "sonicr_globals.h"
+#include "game/sr_console.h"
 
 /* ---------------------------------------------------------------------
- * Timing: timers 2+3 cascaded, clocked at BUS_CLOCK / 1024 (about
- * 32,728 Hz). Timer 3 counts the overflows of timer 2, so the pair is a
- * 32-bit tick counter that wraps after ~36 hours.
+ * Clock: timers 2 + 3 cascaded, timer 2 at BUS_CLOCK / 1024 (33,513,982 Hz / 1024 = 32,728.5 Hz). Timer 3 counts
+ * timer 2's overflows: a 32-bit tick counter, wraps after about 36 hours.
  * --------------------------------------------------------------------- */
-#define TICK_TIMER      2
-#define TICKS_PER_SEC   32728u   /* 33,513,982 / 1024 = 32,728.5 */
+#define TICK_TIMER    2
+#define TICKS_PER_SEC 32728u
 
 static void tick_timer_start(void)
 {
-    TIMER_CR(TICK_TIMER)     = 0;
-    TIMER_CR(TICK_TIMER + 1) = 0;
+    TIMER_CR(TICK_TIMER)       = 0;
+    TIMER_CR(TICK_TIMER + 1)   = 0;
     TIMER_DATA(TICK_TIMER)     = 0;
     TIMER_DATA(TICK_TIMER + 1) = 0;
-    TIMER_CR(TICK_TIMER + 1) = TIMER_ENABLE | TIMER_CASCADE;
-    TIMER_CR(TICK_TIMER)     = TIMER_ENABLE | ClockDivider_1024;
+    TIMER_CR(TICK_TIMER + 1)   = TIMER_ENABLE | TIMER_CASCADE;
+    TIMER_CR(TICK_TIMER)       = TIMER_ENABLE | ClockDivider_1024;
 }
 
 static uint32_t tick_timer_read(void)
 {
-    /* The two halves are read separately: if the low half wrapped in between,
-     * the high half changed, so read again. */
     uint32_t hi, lo, hi2;
-    do {
+    do { /* the halves are read separately: read again if the high one moved */
         hi  = TIMER_DATA(TICK_TIMER + 1);
         lo  = TIMER_DATA(TICK_TIMER);
         hi2 = TIMER_DATA(TICK_TIMER + 1);
@@ -74,190 +63,145 @@ uint32_t platform_get_time_ms(void)
 
 void platform_sleep_ms(int ms)
 {
-    if (ms <= 0) {
-        return;
-    }
-    uint32_t start = platform_get_time_ms();
-    /* Granularity is one vertical blank (about 16.7 ms). */
-    while ((int32_t)(platform_get_time_ms() - start) < ms) {
-        swiWaitForVBlank();
-    }
+    if (ms <= 0) return;
+    const uint32_t start = platform_get_time_ms();
+    while ((int32_t)(platform_get_time_ms() - start) < ms) swiWaitForVBlank(); /* one vertical blank = 16.7 ms */
 }
 
-/* Dreamcast-era shim some shared code still names. */
-uint32_t SDL_GetTicks(void)
+/* The game's frame: it ends at frameStartMs + 33 ms (the 30 Hz step), as on the console and the host twin
+ * (source/sdl/twin/platform_twin.c). Nothing to yield to: no fiber. */
+void platform_frame(uint32_t frameStartMs)
 {
-    return platform_get_time_ms();
+    const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
+    if (elapsed < 33) {
+        platform_pump_events();
+        platform_sleep_ms(33 - elapsed);
+    }
 }
 
 /* ---------------------------------------------------------------------
- * Init / shutdown
+ * Input: pad 1 as the game's PAD_* bits, through the player's key map (the console's fill_keys, platform_ps1.c).
  * --------------------------------------------------------------------- */
+unsigned char s_keystate[256];
 
+static unsigned short pad_bits(void)
+{
+    scanKeys();
+    const uint32_t k = keysHeld();
+    unsigned short b = 0;
+    if (k & KEY_LEFT)   b |= PAD_LEFT;
+    if (k & KEY_RIGHT)  b |= PAD_RIGHT;
+    if (k & KEY_UP)     b |= PAD_UP;
+    if (k & KEY_DOWN)   b |= PAD_DOWN;
+    if (k & KEY_A)      b |= PAD_JUMP;
+    if (k & (KEY_B | KEY_Y)) b |= PAD_ACCEL;
+    if (k & KEY_L)      b |= PAD_DRIFTL;
+    if (k & KEY_R)      b |= PAD_DRIFTR;
+    if (k & KEY_X)      b |= PAD_CAMERA;
+    if (k & KEY_START)  b |= PAD_START;
+    return b;
+}
+
+static void fill_keys(void)
+{
+    static const unsigned short bits[10] = {PAD_START, PAD_LEFT,  PAD_RIGHT,  PAD_UP,     PAD_DOWN,
+                                            PAD_JUMP,  PAD_ACCEL, PAD_DRIFTL, PAD_DRIFTR, PAD_CAMERA};
+    memset(s_keystate, 0, sizeof(s_keystate));
+    const unsigned short pad = pad_bits();
+    for (int b = 0; b < 10; b++) {
+        if (pad & bits[b]) s_keystate[g_keyMappingData[b] & 0xFF] = 0x80;
+    }
+    /* Select is the PC's ESC (DIK_ESCAPE): the remap pages and the network screens read it */
+    if (keysHeld() & KEY_SELECT) s_keystate[0x01] = 0x80;
+}
+
+int platform_poll_events(unsigned char *keystateOut, int keystateSize)
+{
+    fill_keys();
+    memcpy(keystateOut, s_keystate, keystateSize < 256 ? (size_t)keystateSize : 256);
+    return 0;
+}
+
+void platform_pump_events(void) { fill_keys(); }
+int platform_init_gamepads(void) { return 0; }
+
+int platform_poll_gamepads(unsigned short *joySlotState, int maxSlots)
+{
+    for (int i = 0; i < maxSlots; i++) joySlotState[i] = 0;
+    return 0;
+}
+
+/* ---------------------------------------------------------------------
+ * Init and the rest of platform.h (the console's values)
+ * --------------------------------------------------------------------- */
 int platform_init(int width, int height, int fullscreen, const char *title)
 {
     (void)width; (void)height; (void)fullscreen; (void)title;
+    return 0; /* the hardware is set up in main() */
+}
 
+void platform_shutdown(void) {}
+const char *platform_base_path(void) { return "."; }
+int platform_audio_init(void) { return 0; }
+void platform_audio_shutdown(void) {}
+void platform_gl_swap(void) {}
+void platform_get_drawable_size(int *w, int *h) { *w = 640; *h = 480; } /* the game's own frame size; the backend scales (N1) */
+int platform_net_init(void) { return 0; }
+void platform_net_shutdown(void) {}
+int platform_net_is_modem(void) { return 0; }
+int platform_get_region(void) { return 0; }
+
+/* The oracle's silent mixer (oracle/sdl_fake.c) reads its clock and writes its log through these. */
+uint32_t oracle_now_ms(void) { return platform_get_time_ms(); }
+void oracle_sound_log(const char *fmt, ...) { (void)fmt; }
+void oracle_frame_end(const uint32_t *fb, int w, int h) { (void)fb; (void)w; (void)h; }
+
+/* ---------------------------------------------------------------------
+ * Console hooks (game/sr_console.h) the shared code and sr_course.c call
+ * --------------------------------------------------------------------- */
+
+/* The course arena: the course pack (largest CRS3, 559,104 bytes with the texture and sky packs read before it
+ * through the same arena) is read whole into it (sr_course.c). Plan: docs/ps1/memory-model.md, 546 KiB. */
+#define NDS_COURSE_ARENA_BYTES (576u * 1024u)
+static uint8_t s_courseArena[NDS_COURSE_ARENA_BYTES] __attribute__((aligned(32)));
+
+uint8_t *sr_consoleCourseArena(uint32_t *bytes)
+{
+    if (bytes) *bytes = NDS_COURSE_ARENA_BYTES;
+    return s_courseArena;
+}
+
+/* The stop screen: the message on the bottom screen, then a halt. (The console's is a red screen.) */
+void sr_consoleStop(const char *message)
+{
+    consoleDemoInit();
+    iprintf("\x1b[31;1mSonic R stopped\x1b[39;0m\n\n%s\n", message ? message : "?");
+    for (;;) swiWaitForVBlank();
+}
+
+/* The packs' texels go to texture VRAM once the GX backend exists (phase N1a). */
+void sr_consoleVramUpload(const void *data, int x, int y, int w, int h)
+{
+    (void)data; (void)x; (void)y; (void)w; (void)h;
+}
+
+/* ---------------------------------------------------------------------
+ * Entry point. The console runs main.c's body on a fiber; here it is the main stack.
+ * --------------------------------------------------------------------- */
+int main(void)
+{
     defaultExceptionHandler();
     irqEnable(IRQ_VBLANK);
 
-    /* Top screen: main engine, 3D. Bottom screen: sub engine, 2D (HUD,
-     * touch UI later). */
     lcdMainOnTop();
     videoSetMode(MODE_0_3D);
     videoSetModeSub(MODE_0_2D);
 
     tick_timer_start();
 
-    /* DATA_DIR is "fat:/sonicr": the game data lives on the flash card. */
     if (!fatInitDefault()) {
-        return 1;
+        sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr.");
     }
 
-    glInit();
-    return 0;
-}
-
-void platform_shutdown(void)
-{
-}
-
-/* No co-located-binary concept: main.c falls back to DATA_DIR. */
-const char *platform_base_path(void)
-{
-    return NULL;
-}
-
-/* ---------------------------------------------------------------------
- * Input
- * --------------------------------------------------------------------- */
-
-int platform_poll_events(unsigned char *keystateOut, int keystateSize)
-{
-    if (keystateOut && keystateSize > 0) {
-        int n = (keystateSize < 256) ? keystateSize : 256;
-        memcpy(keystateOut, s_keystate, n);
-    }
-    return 0;   /* the DS never asks to quit */
-}
-
-void platform_pump_events(void)
-{
-    scanKeys();
-}
-
-int platform_init_gamepads(void)
-{
-    /* Seed the device flags so SyncJoystickSlots propagates the button count
-     * and keeps a mapping loaded from the save instead of resetting it. */
-    g_joystickDeviceFlags[0] = (short)NDS_BUTTONS_PER_PAD;
-    strcpy(g_joystickDeviceNames[0], NDS_PAD_NAME);
-    return 1;
-}
-
-/* Index space (same as the Dreamcast's, so the shared defaults apply):
- *   0 = A   1 = B   2 = X   3 = Y   4 = L   5 = R   6 = Start
- * Select is unmapped for now. */
-int platform_poll_gamepads(unsigned short *joySlotState, int maxSlots)
-{
-    if (maxSlots > MAX_GAMEPADS) {
-        maxSlots = MAX_GAMEPADS;
-    }
-
-    scanKeys();
-    uint32_t held = keysHeld();
-
-    for (int s = 0; s < maxSlots; s++) {
-        joySlotState[s] = 0;
-    }
-    memset(g_keyPressState, 0, MAX_GAMEPADS * JOY_BUTTONS_PER_SLOT);
-
-    if (maxSlots < 1) {
-        return 0;
-    }
-
-    unsigned short bits = 0;
-
-    if (held & KEY_LEFT)  bits |= PAD_LEFT;
-    if (held & KEY_RIGHT) bits |= PAD_RIGHT;
-    if (held & KEY_UP)    bits |= PAD_UP;
-    if (held & KEY_DOWN)  bits |= PAD_DOWN;
-
-    const int pressed[NDS_BUTTONS_PER_PAD] = {
-        (held & KEY_A)     != 0,   /* 0 */
-        (held & KEY_B)     != 0,   /* 1 */
-        (held & KEY_X)     != 0,   /* 2 */
-        (held & KEY_Y)     != 0,   /* 3 */
-        (held & KEY_L)     != 0,   /* 4 */
-        (held & KEY_R)     != 0,   /* 5 */
-        (held & KEY_START) != 0,   /* 6 */
-    };
-
-    const short *slotCfg = (const short *)&g_joystickSlots[0][0x104];
-    unsigned char *pressBase = &g_keyPressState[0];
-
-    for (int b = 0; b < NDS_BUTTONS_PER_PAD; b++) {
-        pressBase[b] = pressed[b] ? 0x80 : 0x00;
-        if (pressed[b]) {
-            if (b < 10) {
-                bits |= (unsigned short)slotCfg[b];
-            }
-            else if (b < JOY_CFG_MAX) {
-                bits |= (unsigned short)g_joystickConfigWords[b];
-            }
-        }
-    }
-
-    joySlotState[0] = bits;
-    return 1;
-}
-
-/* ---------------------------------------------------------------------
- * Audio (real driver: phase N2)
- * --------------------------------------------------------------------- */
-
-int platform_audio_init(void)
-{
-    return 0;
-}
-
-void platform_audio_shutdown(void)
-{
-}
-
-/* ---------------------------------------------------------------------
- * Display helpers. The GX backend (phase N1) owns the frame flip.
- * --------------------------------------------------------------------- */
-
-void platform_gl_swap(void)
-{
-}
-
-void platform_get_drawable_size(int *w, int *h)
-{
-    if (w) *w = 256;
-    if (h) *h = 192;
-}
-
-/* ---------------------------------------------------------------------
- * Network and region: not available on this port.
- * --------------------------------------------------------------------- */
-
-int platform_net_init(void)
-{
-    return -1;
-}
-
-void platform_net_shutdown(void)
-{
-}
-
-int platform_net_is_modem(void)
-{
-    return 0;
-}
-
-int platform_get_region(void)
-{
-    return 0;
+    return sr_game_main(0, NULL);
 }
