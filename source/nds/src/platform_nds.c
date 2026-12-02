@@ -250,6 +250,7 @@ int main(void)
     videoSetModeSub(MODE_0_2D);
     STAGE_HALT(9);
     consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
+    STAGE_HALT(10);
     iprintf("Sonic R DS (N0b)\nstage 1: video up\n"); stagePause(); STAGE_HALT(1);
 
     tick_timer_start();
