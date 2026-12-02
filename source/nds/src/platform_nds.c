@@ -223,7 +223,7 @@ static void stagePause(void)
 
 /* Bisection aid: make EXTRA_CFLAGS=-DNDS_HALT_AFTER=N stops the boot after stage N (0 = before stage 1) and idles. */
 #ifdef NDS_HALT_AFTER
-#define STAGE_HALT(n) do { if ((n) == NDS_HALT_AFTER) { if ((n) > 0) iprintf("halted after stage %d\n", (n)); for (;;) { } } } while (0)
+#define STAGE_HALT(n) do { if ((n) == NDS_HALT_AFTER) { if ((n) > 0 && (n) < 5) iprintf("halted after stage %d\n", (n)); for (;;) { } } } while (0)
 #else
 #define STAGE_HALT(n) do { } while (0)
 #endif
@@ -239,11 +239,16 @@ int main(void)
 {
     STAGE_HALT(0);
     defaultExceptionHandler();
+    STAGE_HALT(5); /* silent halts 5-9: which early call dies */
     irqEnable(IRQ_VBLANK);
+    STAGE_HALT(6);
 
     lcdMainOnTop();
+    STAGE_HALT(7);
     videoSetMode(MODE_0_3D);
+    STAGE_HALT(8);
     videoSetModeSub(MODE_0_2D);
+    STAGE_HALT(9);
     consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
     iprintf("Sonic R DS (N0b)\nstage 1: video up\n"); stagePause(); STAGE_HALT(1);
 
