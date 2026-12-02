@@ -188,6 +188,40 @@ void sr_consoleVramUpload(const void *data, int x, int y, int w, int h)
 /* ---------------------------------------------------------------------
  * Entry point. The console runs main.c's body on a fiber; here it is the main stack.
  * --------------------------------------------------------------------- */
+/* The game's stack. The DS's default main stack is small (DTCM, 16 KB) and the shared logic keeps large locals; the game
+ * runs on this one in main RAM instead. A guard word at the low end is checked by sr_ndsStackLeft(). */
+#define NDS_STACK_BYTES (256 * 1024)
+static uint8_t s_gameStack[NDS_STACK_BYTES] __attribute__((aligned(8)));
+
+static int callOnStack(int (*fn)(int, char **))
+{
+    int r;
+#ifndef __arm__
+    r = fn(0, NULL); /* host check only */
+#else
+    uint8_t *top = s_gameStack + NDS_STACK_BYTES;
+    __asm__ volatile(
+        "mov r4, sp\n\t"
+        "mov sp, %1\n\t"
+        "mov r0, #0\n\t"
+        "mov r1, #0\n\t"
+        "blx %2\n\t"
+        "mov sp, r4\n\t"
+        "mov %0, r0\n\t"
+        : "=r"(r)
+        : "r"(top), "r"(fn)
+        : "r0", "r1", "r2", "r3", "r4", "r12", "lr", "memory", "cc");
+#endif
+    return r;
+}
+
+static int gameEntry(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    iprintf("stage 4: game on its own stack\n");
+    return sr_game_main(0, NULL);
+}
+
 int main(void)
 {
     defaultExceptionHandler();
@@ -196,12 +230,16 @@ int main(void)
     lcdMainOnTop();
     videoSetMode(MODE_0_3D);
     videoSetModeSub(MODE_0_2D);
+    consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
+    iprintf("Sonic R DS (N0b)\nstage 1: video up\n");
 
     tick_timer_start();
+    iprintf("stage 2: timers up\n");
 
     if (!fatInitDefault()) {
         sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr.");
     }
+    iprintf("stage 3: card ok\n");
 
-    return sr_game_main(0, NULL);
+    return callOnStack(gameEntry);
 }
