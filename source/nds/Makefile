@@ -22,19 +22,24 @@ endif
 export DEVKITPRO ?= $(abspath $(DEVKITARM)/..)
 LIBNDS     ?= $(DEVKITPRO)/libnds
 
-# Two libnds layouts exist. libnds 2.x (calico) keeps its rules and specs under
-# $(DEVKITPRO)/calico; the old one has ds_rules in devkitARM. Use calico when present.
-ifneq ($(wildcard $(DEVKITPRO)/calico/ds_rules),)
+# Two libnds layouts exist. libnds 2.x (calico) keeps its specs (ds9.specs) and
+# make rules (ds.mk) under $(DEVKITPRO)/calico/share, with no ds_rules; the old
+# libnds has ds_rules in devkitARM. Detected by the calico specs file.
+ifneq ($(wildcard $(DEVKITPRO)/calico/share/ds9.specs),)
   include $(DEVKITARM)/base_rules
-  include $(DEVKITPRO)/calico/ds_rules
   NDS_SPECS := -specs=$(DEVKITPRO)/calico/share/ds9.specs
   NDS_INC   := -I$(DEVKITPRO)/calico/include
   NDS_LIBP  := -L$(DEVKITPRO)/calico/lib
+  NDS_DEFS  := -D__NDS__
+  ifneq ($(wildcard $(DEVKITPRO)/calico/share/ds.mk),)
+    include $(DEVKITPRO)/calico/share/ds.mk
+  endif
 else
   include $(DEVKITARM)/ds_rules
   NDS_SPECS := -specs=ds_arm9.specs
   NDS_INC   :=
   NDS_LIBP  :=
+  NDS_DEFS  :=
 endif
 
 NDS_SRCDIR := src
@@ -67,7 +72,7 @@ ARCH   := -march=armv5te -mtune=arm946e-s
 # The specs file is given when compiling too, not only when linking: nds.h
 # checks the platform macros the specs define (libnds 2.x).
 CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
-          $(NDS_SPECS) $(NDS_INC) \
+          $(NDS_SPECS) $(NDS_INC) $(NDS_DEFS) \
           -fomit-frame-pointer -ffunction-sections -fdata-sections -fno-common \
           -Wall -Wno-unused -Wno-parentheses -Wno-strict-aliasing \
           -Wno-unused-result -Wno-misleading-indentation -Wno-array-bounds \
