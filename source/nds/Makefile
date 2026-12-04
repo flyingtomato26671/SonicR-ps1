@@ -25,26 +25,27 @@ endif
 export DEVKITPRO ?= $(abspath $(DEVKITARM)/..)
 LIBNDS     ?= $(DEVKITPRO)/libnds
 
-# Two libnds layouts exist. libnds 2.x (calico) keeps its specs (ds9.specs) and
-# make rules (ds.mk) under $(DEVKITPRO)/calico/share, with no ds_rules; the old
-# libnds has ds_rules in devkitARM. Detected by the calico specs file.
-ifneq ($(wildcard $(DEVKITPRO)/calico/share/ds9.specs),)
+# Two build layouts. The first is the one the official examples use (nds-examples, verified on the owner's install:
+# hello_world runs): devkitARM's ds_rules, which brings the .nds rule (ndstool, ARM7 binary, icon) and the calico
+# defines/includes, and the specs ds_arm9.specs (ds_arm9.ld / ds_arm9_crt0 of devkitARM). Our first attempt linked
+# calico's own ds9.specs directly and the program crashed in ITCM (calico's loader did not populate it); that layout
+# is kept as NDS_LAYOUT=calico for reference only.
+NDS_LAYOUT ?= rules
+ifeq ($(NDS_LAYOUT),calico)
   include $(DEVKITARM)/base_rules
   NDS_SPECS := -specs=$(DEVKITPRO)/calico/share/ds9.specs
   NDS_INC   := -I$(DEVKITPRO)/calico/include
   NDS_LIBP  := -L$(DEVKITPRO)/calico/lib
   NDS_DEFS  := -D__NDS__
   NDS_LIBS  := -lcalico_ds9
-  ifneq ($(wildcard $(DEVKITPRO)/calico/share/ds.mk),)
-    include $(DEVKITPRO)/calico/share/ds.mk
-  endif
+  NDS_OWN_NDS_RULE := 1
 else
   include $(DEVKITARM)/ds_rules
   NDS_SPECS := -specs=ds_arm9.specs
   NDS_INC   :=
-  NDS_LIBP  :=
-  NDS_DEFS  :=
-  NDS_LIBS  :=
+  NDS_LIBP  := -L$(DEVKITPRO)/calico/lib
+  NDS_DEFS  := $(_EXTRADEFS)
+  NDS_LIBS  := -lcalico_ds9
 endif
 
 NDS_SRCDIR := src
@@ -97,15 +98,11 @@ LIBS     := -Wl,--start-group -lfat -lnds9 $(NDS_LIBS) -Wl,--end-group -lm
 
 all: $(OUTPUT).nds
 
-# Packaging: ndstool wraps the ARM9 ELF and the default ARM7 binary into the .nds. (ds.mk / ds_rules did not supply a
-# %.nds rule on the libnds 2.0.2 install this was tried on, so the rule is explicit.) Override NDSTOOL / ARM7_ELF if
-# yours are elsewhere; the title and icon are the defaults.
-NDSTOOL  ?= ndstool
-ARM7_ELF ?= $(firstword $(wildcard $(DEVKITPRO)/calico/bin/ds7_maine.elf $(DEVKITPRO)/calico/bin/ds7*.elf))
-
+# Packaging: the rules layout uses ds_rules' "%.nds: %.elf" (GAME_TITLE / GAME_SUBTITLE*, default icon, ARM7 binary).
 $(OUTPUT).nds: $(OUTPUT).elf
-	@test -n "$(ARM7_ELF)" || { echo "No ARM7 binary found under $(DEVKITPRO)/calico/bin: set ARM7_ELF=<path to ds7_*.elf>"; exit 1; }
-	$(NDSTOOL) -c $@ -9 $< -7 $(ARM7_ELF)
+ifeq ($(NDS_LAYOUT),calico)
+	ndstool -c $@ -9 $< -7 $(DEVKITPRO)/calico/bin/ds7_maine.elf
+endif
 
 $(OUTPUT).elf: $(OBJS) | $(BUILDDIR)
 	$(CC) $(LDFLAGS) $(OBJS) $(LIBPATHS) $(LIBS) -o $@
