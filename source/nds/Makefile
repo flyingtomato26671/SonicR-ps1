@@ -85,11 +85,12 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -mthumb -mthumb-interwork \
           -DDATA_DIR='"fat:/sonicr"' \
           -I$(NDS_SRCDIR) -I../sdl/src -I../sdl/src/sound -I../sdl/src/input \
           -I../sdl/oracle/shim -I../sdl/oracle -I../sdl/twin -I../ps1 -I../ps1/game \
-          -I$(LIBNDS)/include $(EXTRA_CFLAGS)
+          -I$(DEVKITPRO)/libnds/include $(EXTRA_CFLAGS)
 
 LDFLAGS := $(NDS_SPECS) -g $(ARCH) -mthumb -mthumb-interwork \
            -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map
-LIBPATHS := -L$(LIBNDS)/lib $(NDS_LIBP)
+# Explicit paths: ds_rules redefines LIBNDS, and the link lost -L<libnds>/lib (cannot find -lfat / -lnds9).
+LIBPATHS := -L$(DEVKITPRO)/libnds/lib -L$(DEVKITPRO)/calico/lib
 # calico (libnds 2.x base: threads, block devices, keypad, ...) is a dependency of
 # libnds9 and libfat; the group makes the order of the three irrelevant.
 LIBS     := -Wl,--start-group -lfat -lnds9 $(NDS_LIBS) -Wl,--end-group -lm
