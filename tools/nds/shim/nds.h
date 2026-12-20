@@ -81,6 +81,16 @@ extern uint16_t nds_shim_vram[4];
 #define VRAM_E ((uint16_t *)nds_shim_vram)
 void vramSetBankA(int); void vramSetBankB(int); void vramSetBankC(int); void vramSetBankD(int);
 void vramSetBankE(int); void vramSetBankH(int); void vramSetBankI(int);
+enum { VRAM_F_MAIN_SPRITE_0x06400000 = 100, VRAM_G_MAIN_SPRITE_0x06404000 };
+void vramSetBankF(int); void vramSetBankG(int);
+extern volatile uint32_t nds_shim_dispcnt;
+extern uint16_t nds_shim_oam[512], nds_shim_spal[256], nds_shim_sgfx[16384];
+#define REG_DISPCNT nds_shim_dispcnt
+#define DISPLAY_SPR_ACTIVE (1 << 12)
+#define DISPLAY_SPR_1D_LAYOUT (1 << 4)
+#define OAM nds_shim_oam
+#define SPRITE_PALETTE nds_shim_spal
+#define SPRITE_GFX nds_shim_sgfx
 int glInit(void);
 void glEnable(int bits);
 void glAlphaFunc(int v);

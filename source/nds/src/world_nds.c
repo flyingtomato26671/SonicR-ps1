@@ -1030,11 +1030,16 @@ static void drawHud(void)
     MATRIX_CONTROL = GL_MODELVIEW;
     MATRIX_IDENTITY = 0;
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
+    /* the top screen's HUD is sprites on the 2D layer (hud2d_nds.c) except what it cannot take; during a fade the iris must cover
+     * the HUD and a sprite is always over the 3D layer, so the whole HUD stays in 3D then */
+    const int use2d = g_srIrisCount <= 0;
+    if (use2d) ndsHud2dBegin();
     /* the bottom screen draws the HUD (sub_nds.c) and its textures are not in texture memory; this path is for a bottom screen
      * that shows the statistics, which has no HUD pages either: nothing is drawn then */
     for (int i = 0; i < g_srHudCount; i++) {
         const struct SrHudQuad *o = &g_srHudQuads[i];
         if (o->x1 <= o->x0 || o->y1 <= o->y0 || o->group) continue;
+        if (use2d && ndsHud2dQuad(o)) continue;
         const NdsTexSlot *ts = ndsHudTex(o->tpage, o->clut);
         if (!ts || !ts->tex) { g_srHudMiss++; continue; }
         GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(8);
@@ -1062,6 +1067,7 @@ static void drawHud(void)
         }
         GFX_END = 0;
     }
+    if (use2d) ndsHud2dEnd();
     if (g_srIrisCount > 0) {
         GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(9);
         GFX_TEX_FORMAT = 0; /* flat black */

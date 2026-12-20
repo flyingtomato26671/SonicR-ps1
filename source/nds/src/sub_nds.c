@@ -306,6 +306,7 @@ int ndsSubIsGraphics(void) { return s_graphics; }
  * change counter every frame cost more than the screen: the water and other animated textures change it all the time) */
 void ndsSubInvalidate(void)
 {
+    ndsHud2dInvalidate();
     resetCaches();
     s_nPrev = 0;
 }

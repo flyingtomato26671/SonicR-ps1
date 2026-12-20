@@ -104,6 +104,14 @@ int ndsSubIsGraphics(void);
 void ndsSubHud(const struct SrHudQuad *q, int n);  /* a race frame's minimap and ladder (graphics mode) */
 void ndsSubCaptureBackground(unsigned tpage, unsigned clut); /* the title's picture, once */
 void ndsSubInvalidate(void);                       /* a new course's HUD art: read the sprites again */
-void ndsSubEndFrame(void);                         /* after each frame: blanks the picture when no race drew it */
+void ndsSubEndFrame(void);
+/* the top screen's HUD on the 2D layer (hud2d_nds.c): sprites over the 3D layer */
+void ndsHud2dInit(void);
+void ndsHud2dInvalidate(void);                     /* a new course's HUD art */
+void ndsHud2dBegin(void);                          /* a race frame's HUD starts */
+int ndsHud2dQuad(const struct SrHudQuad *o);       /* 1: the quad is sprites; 0: draw it in 3D */
+void ndsHud2dEnd(void);
+void ndsHud2dEndFrame(void);                       /* after the frame's vertical blank wait */
+extern unsigned g_ndsHud2dSprites, g_ndsHud2dQuads, g_ndsHud2dFallback;                         /* after each frame: blanks the picture when no race drew it */
 
 #endif

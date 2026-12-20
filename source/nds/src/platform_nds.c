@@ -204,7 +204,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "track  %d q%d", TENTHS(q[4] - q[3]), g_ndsGx.fifoAvg[4]);
                 snprintf(l[4], 32, "decos  %d q%d", TENTHS(q[5] - q[4]), g_ndsGx.fifoAvg[5]);
                 snprintf(l[5], 32, "objects %d q%d", TENTHS(q[6] - q[5]), g_ndsGx.fifoAvg[6]);
-                snprintf(l[6], 32, "hud    %d q%d", TENTHS(q[7] - q[6]), g_ndsGx.fifoAvg[7]);
+                snprintf(l[6], 32, "hud %d q%d 2d:%dq %dsp 3d:%d", TENTHS(q[7] - q[6]), g_ndsGx.fifoAvg[7], (int)g_ndsHud2dQuads, (int)g_ndsHud2dSprites, (int)g_ndsHud2dFallback);
             } else {
                 const uint32_t *w = s_logicWorst;
                 snprintf(l[0], 32, "[2/4] bmove%d bphys%d ai%d", TENTHS_P(w[14]), TENTHS_P(w[13]), TENTHS_P(w[12]));
@@ -234,6 +234,7 @@ void platform_frame(uint32_t frameStartMs)
     if (now > deadline + 3343) deadline = now;
     platform_pump_events();
     while ((now = (int32_t)(platform_get_time_ms() * 100u)) + 800 < deadline) swiWaitForVBlank();
+    ndsHud2dEndFrame(); /* the frame's sprites to OAM, right after a vertical blank */
     fpsTick();
 }
 
@@ -562,6 +563,7 @@ int main(void)
 #endif
     STAGE_HALT(10);
     ndsGxInit();
+    ndsHud2dInit(); /* the HUD of the top screen: sprites over the 3D layer */
 #ifdef __BLOCKSDS__
     consoleDebugInit(DebugDevice_CONSOLE); /* the game's stderr messages go to this screen */
 #endif
