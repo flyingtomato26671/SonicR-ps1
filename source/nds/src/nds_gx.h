@@ -12,6 +12,15 @@
 
 #include <stdint.h>
 
+/* Fast lookup data for general purpose drawing; use DTCM=0 for putting in main ram instead */
+#if !defined(NDS_NO_DTCM) && defined(__arm__)
+#define NDS_DTCM_BSS  __attribute__((section(".sbss.nds")))
+#define NDS_DTCM_DATA __attribute__((section(".dtcm.nds")))
+#else
+#define NDS_DTCM_BSS
+#define NDS_DTCM_DATA
+#endif
+
 /* One TREF entry resolved for the DS: GFX_TEX_FORMAT word (0 = the page did not fit / is missing) and GFX_PAL_FORMAT word. */
 typedef struct {
     uint32_t tex;

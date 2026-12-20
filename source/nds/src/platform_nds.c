@@ -32,7 +32,7 @@
 #include "sonicr_types.h"
 #include <dirent.h>
 extern int g_ndsCull; /* world_nds.c */
-extern int g_ndsFarPct;
+//extern int g_ndsFarPct;
 extern int g_ndsMapDbg[8]; /* sub_nds.c */
 extern unsigned g_ndsShare;
 #include "sonicr_globals.h"
@@ -96,8 +96,32 @@ extern void ndsFrontDraw(void); /* front_nds.c: the menus' frame (nothing in a r
 
 static int sr_ndsStackLeft(void);
 
+/* Ring buffer of 60 flags, one a vblank, set in the blank a frame finished in */
+static volatile uint32_t s_vblanks;
+static unsigned s_fps60;
+static void onVBlank(void) { s_vblanks++; }
+
+static void fpsTick(void)
+{
+    static uint8_t ring[60];
+    static unsigned pos;
+    static uint32_t last;
+    const uint32_t now = s_vblanks;
+    uint32_t d = now - last;
+    last = now;
+    if (d > 60) d = 60;
+    for (uint32_t k = 0; k < d; k++) {
+        pos = pos == 59 ? 0 : pos + 1;
+        s_fps60 -= ring[pos];
+        ring[pos] = k == d - 1;
+        s_fps60 += ring[pos];
+    }
+}
+
 void platform_frame(uint32_t frameStartMs)
 {
+    static int s_vblStarted;
+    if (!s_vblStarted) s_vblStarted = 1, irqSet(IRQ_VBLANK, onVBlank), irqEnable(IRQ_VBLANK);
     static int s_subStarted;
     if (!s_subStarted) s_subStarted = 1, ndsSubToGraphics(); /* the bottom screen starts as graphics; a touch shows the statistics */
     ndsMusicPump();
@@ -132,11 +156,13 @@ void platform_frame(uint32_t frameStartMs)
             s_frames |= 7u, s_frames++; /* redraw at once */
         }
         wasTouch = touch;
+        if (!ndsSubIsGraphics() && page == 0) /* update every frame for fps/poly/vtx counters */
+            iprintf("\x1b[s\x1b[17;0H[1/4] FPS %2u/60 work %2dms   \x1b[u", s_fps60, shownWork);
         if (!ndsSubIsGraphics() && (s_frames & 7u) == 0) {
             const Player *p = g_playerBase;
             char l[7][32];
             if (page == 0) {
-                snprintf(l[0], 32, "[1/4] FPS %2d work %2dms", shownFps, shownWork);
+                snprintf(l[0], 32, "[1/4] FPS %2u/60 work %2dms", s_fps60, shownWork);
                 snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
                 snprintf(l[2], 32, "trk f%d mrg%d strip%d", g_ndsGx.faces, g_ndsGx.stripFaces, g_ndsGx.strips);
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
@@ -208,6 +234,7 @@ void platform_frame(uint32_t frameStartMs)
     if (now > deadline + 3343) deadline = now;
     platform_pump_events();
     while ((now = (int32_t)(platform_get_time_ms() * 100u)) + 800 < deadline) swiWaitForVBlank();
+    fpsTick();
 }
 
 /* ---------------------------------------------------------------------
@@ -278,11 +305,11 @@ static unsigned short pad_bits(void)
         const int y = (k & KEY_L) && (k & KEY_R) && (k & KEY_Y);
         if (y && !wasY) g_ndsCull = (g_ndsCull + 1) % 3;
         wasY = y;
-        static int wasU, wasD; /* L + R + Up / Down: the track and scenery distance +5 / -5 % of the PC's */
-        const int u = (k & KEY_L) && (k & KEY_R) && (k & KEY_UP), d = (k & KEY_L) && (k & KEY_R) && (k & KEY_DOWN);
-        if (u && !wasU && g_ndsFarPct < 100) g_ndsFarPct += 5;
-        if (d && !wasD && g_ndsFarPct > 15) g_ndsFarPct -= 5;
-        wasU = u, wasD = d;
+        //static int wasU, wasD; /* L + R + Up / Down: the track and scenery distance +5 / -5 % of the PC's */
+        //const int u = (k & KEY_L) && (k & KEY_R) && (k & KEY_UP), d = (k & KEY_L) && (k & KEY_R) && (k & KEY_DOWN);
+        //if (u && !wasU && g_ndsFarPct < 100) g_ndsFarPct += 5;
+        //if (d && !wasD && g_ndsFarPct > 15) g_ndsFarPct -= 5;
+        //wasU = u, wasD = d;
     }
     unsigned short b = 0;
     if (k & KEY_LEFT)   b |= PAD_LEFT;

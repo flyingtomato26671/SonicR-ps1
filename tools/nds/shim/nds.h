@@ -34,6 +34,7 @@ void touchRead(touchPosition *t);
 #define MODE_0_2D  0x10000
 void defaultExceptionHandler(void);
 void irqEnable(int irq);
+void irqSet(int irq, void (*handler)(void));
 void lcdMainOnTop(void);
 void videoSetMode(uint32_t mode);
 void videoSetModeSub(uint32_t mode);

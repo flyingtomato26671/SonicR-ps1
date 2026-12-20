@@ -41,12 +41,21 @@ extern int g_viewMtx[16];
 extern int g_farClipDepth;
 const uint8_t *sr_coursePack(uint32_t *generation);
 
-NdsGxStats g_ndsGx;
-static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex room, polygon room, no texture (statistics page 1) */
+NDS_DTCM_BSS NdsGxStats g_ndsGx;
+NDS_DTCM_BSS static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex room, polygon room, no texture (statistics page 1) */
 struct NdsRacerDbg g_ndsRacerDbg[5];
 
+// Draw distance of track and objects, scaled by the PC amnts
 #define GROUND_FAR_PCT 100   /* the flat ground's draw distance, % of the PC's */
-#define FAR_PERCENT   35     /* the draw distance of the track and the scenery: 35 % of the PC's (user, 2026-12-19; 30 % before, 50 % tried the same day, 40 % was tried on 12-18 and went back for stability: watch the polygon / vertex counters) */
+#define FAR_MIN_PCT      35
+#define FAR_MAX_PCT      100 /* only self racer in view, use full draw distance */
+#define FAR_PER_RACER    5   /* additional racers in view lower the ceiling */
+#define FAR_START_PCT    50
+#define WORK_HIGH_MS     31   /* last frame's work above target to scale back render distance */
+#define POLY_EMPTY       1000 /* fast render distance increase when under */
+#define POLY_LOW         1400 /* render distance increase when under */
+#define POLY_HIGH        1650 /* render distance decrease when over */
+#define POLY_FULL        1850 /* extra fast render distance decrease when under over this */
 #define OBJ_FAR_PCT   30     /* the rings, the items and the other billboards keep their old reach: 30 % of the PC's */
 #define LOD_ABS_PCT   18     /* the ground's LOD page starts at 18 % of the PC's distance (6 % and then 12 % were too near the player: user, 2026-12-19) */
 #define HUD_DX        16     /* the 1:1 HUD is moved half a DS pixel right and down (GX clip units: 32 a pixel across, 42.7 down) */
@@ -84,7 +93,7 @@ static const struct SrGridInfo *s_grid;
 static const uint8_t *s_gvis, *s_tmap;
 static const struct SrGridLod *s_glod;
 static const struct SrTexRef *s_gtrf;
-static uint32_t s_gridBlocks[32]; /* per block row: bit b = the 4 x 4 block holds a drawn tile */
+NDS_DTCM_BSS static uint32_t s_gridBlocks[32]; /* per block row: bit b = the 4 x 4 block holds a drawn tile */
 
 void ndsGxInit(void)
 {
@@ -107,15 +116,21 @@ extern uint32_t ndsTicks(void);
 /* Profiling: the tick at the end of a phase of the world draw, and, with the statistics page showing (diag), the time the
  * geometry engine then still needs to finish what the phase sent (waited out, so the phases do not mix). The CPU time of a
  * phase is the difference of its marks; a phase whose "ge" is large is bound by the geometry engine, not by our code. */
-static uint32_t s_waitAcc, s_fq, s_fn;
+NDS_DTCM_BSS static uint32_t s_waitAcc, s_fq, s_fn;
 /* FIFO_SAMPLE: the geometry engine's command queue (0..256 entries) read as the loops run. Near 0 the engine is waiting for
  * us (our code is the limit); near 256 we are waiting for it (it is). PHASE closes a phase with the average. */
 #define FIFO_SAMPLE() (s_fq += (GFX_STATUS >> 16) & 0x1FFu, s_fn++)
 #define PHASE(i) do { FIFO_SAMPLE(); g_ndsGx.prof[i] = (int)(ndsTicks() - t0); g_ndsGx.fifoAvg[i] = s_fn ? (int)(s_fq / s_fn) : -1; s_fq = s_fn = 0; } while (0) /* platform_nds.c: the 32.7 kHz tick */
 extern void ndsLoadingEnd(void); /* platform_nds.c */
 static uint8_t *s_ccT, *s_ccD; /* the faces' cull classes (cullFor), per track face / decoration face; NULL: not kept */
+#ifndef NDS_NO_DLIST
+static void worldListsReset(void);
+#endif
 static void bindCourse(const uint8_t *pack)
 {
+#ifndef NDS_NO_DLIST
+    worldListsReset();
+#endif
     ndsLoadingEnd();
     uint32_t size;
     s_info = (const struct SrCourseInfo *)sr_packSection(pack, SRPK_ID('I', 'N', 'F', 'O'), &size);
@@ -241,7 +256,7 @@ static inline uint32_t gxColour(uint32_t c)
 /* A page laid out at half size (tex word bit 30, a marker the engine never sees: bind masks it) is addressed by coordinates in the
  * 256-texel space of the pack, halved here as each vertex is written. (The texture matrix did this at first and every picture
  * came out wrong.) s_uvSh = 1 while such a page is bound. */
-static int s_uvSh;
+NDS_DTCM_BSS static int s_uvSh;
 #define TEXWORD(t) ((t) & ~(3u << 30))
 #define UVSH(t) (((t) >> 30) & 1)
 
@@ -286,7 +301,7 @@ static struct SrRacerDraw s_racers[SR_RACERS];
  * ground's are (texCorners): the rasteriser's rounding at a cell's edge sampled the neighbouring cell of the shared page,
  * a thin seam of another texture on Sonic. The texels are inclusive (the far corner sits on the texel's far edge), so each
  * axis maps [min, max] to [min * 16 + 2, (max + 1) * 16 - 2] linearly; the reciprocal table avoids a division per vertex. */
-static uint32_t s_recip[256];
+NDS_DTCM_BSS static uint32_t s_recip[256];
 static void recipInit(void)
 {
     for (unsigned i = 1; i < 256; i++) s_recip[i] = 65536u / i;
@@ -337,6 +352,19 @@ static inline uint32_t gxLight(uint32_t c, unsigned inv)
 /* what a baked list names: texture slots (laid out by ndsTexBind) and, for the racers, the models read at the last load */
 static inline uint32_t dlKey(void) { return g_ndsBindGen * 65599u + g_ndsRacerRev; }
 
+extern int g_ndsCull;
+static int s_racerElF, s_racerElV; /* this frame's racer faces the engine may cull, and their vertices */
+
+/* cull racers' back faces */
+static inline uint32_t racerFmt(unsigned flags, int mirror)
+{
+    uint32_t cull = POLY_CULL_NONE;
+    if (g_ndsCull != 0 && !(flags & 4) && (flags & 3) != 3)
+        cull = (g_ndsCull == 1) != (mirror != 0) ? POLY_CULL_BACK : POLY_CULL_FRONT;
+    return POLY_ALPHA(31) | cull | POLY_ID(6);
+}
+static inline int racerTwoSided(unsigned flags) { return (flags & 4) || (flags & 3) == 3; }
+
 #ifndef NDS_NO_DLIST
 /* One limb of a racer's model baked once: its quads, then its triangles, each face's texture / palette commands, colours,
  * texture coordinates and vertices. The per-vertex light of the game's table row is written into the list's colour words
@@ -347,6 +375,7 @@ struct LimbList {
     uint32_t key;
     uint32_t *w;          /* [0] = word count; NULL: not baked */
     uint16_t nverts, nfaces, noTex, page1;
+    uint16_t elF, elV;    /* potential faces and vertices to cull */
     uint32_t lastTex, lastPal;
     uint16_t ncol;        /* vertices in the list: the colour words that each frame rewrites */
     uint16_t *cpos;       /* [ncol] word of each colour parameter in the list (after the count word), [ncol..2 ncol) the model vertex whose light it takes */
@@ -376,26 +405,31 @@ static struct ModelLists *modelLists(const struct SrRacerModel *m)
     return e;
 }
 
-static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists *ml)
+static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists *ml, int mirror, uint32_t key)
 {
     struct LimbList *ll = &ml->limb[l];
     free(ll->w), free(ll->cpos);
     ll->cpos = 0, ll->ncol = 0;
     ll->w = 0, ll->failed = 0, ll->nverts = ll->nfaces = ll->noTex = ll->page1 = 0, ll->lastTex = ll->lastPal = 0xFFFFFFFFu;
-    ll->key = dlKey();
+    ll->elF = ll->elV = 0;
+    ll->key = key;
     const struct SrCharLimb *L = &m->limbs[l];
     unsigned nsrc = 0;
     DlBuild b;
     dlInit(&b, s_rlTmp + 1, RL_TMP_WORDS);
     uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
-    for (int quad = 0; quad < 2; quad++) {
+    for (int group = 0; group < 4; group++) { /* culled quads, culled triangles, then the two-sided ones */
+        const int two = group >> 1, quad = group & 1;
         int open = 0;
         const struct SrCharFace *f = &m->faces[L->ffirst];
         for (unsigned k = 0; k < L->fcount; k++, f++) {
-            if (((f->flags & 1) != 0) != (quad != 0)) continue;
+            if (((f->flags & 1) != 0) != (quad != 0) || racerTwoSided(f->flags) != two) continue;
             const NdsTexSlot *ts = ndsRacerTex(f->page);
             if (!ts->tex) { ll->noTex++; continue; }
-            if (!open) dlCmd(&b, DL_OP_BEGIN, 1, quad ? 1 : 0, 0), open = 1;
+            if (!open) { /* the polygon format is latched at BEGIN */
+                dlCmd(&b, DL_OP_POLYFMT, 1, racerFmt(f->flags, mirror), 0);
+                dlCmd(&b, DL_OP_BEGIN, 1, quad ? 1 : 0, 0), open = 1;
+            }
             if (ts->tex != lt) dlCmd(&b, DL_OP_TEXFMT, 1, TEXWORD(ts->tex), 0), lt = ts->tex;
             if (ts->pal != lp) dlCmd(&b, DL_OP_PALFMT, 1, ts->pal, 0), lp = ts->pal;
             const int sh = (int)UVSH(ts->tex);
@@ -417,6 +451,7 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
                 nsrc++;
             }
             ll->nverts += (uint16_t)nv, ll->nfaces++;
+            if (racerFmt(f->flags, mirror) != racerFmt(4, mirror)) ll->elF++, ll->elV += (uint16_t)nv;
             if (f->page & 1) ll->page1++;
         }
         if (open) dlCmd(&b, DL_OP_END, 0, 0, 0);
@@ -452,13 +487,12 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
 #endif
 
 /* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
-NDS_ITCM static void drawRacers(int32_t far, int *verts)
+NDS_ITCM static void drawRacers(int n, int *verts)
 {
     if (!s_recip[1]) recipInit();
-    sr_racersLoad(); /* reads the race's racer packs when the set changed (once per race) */
-    int n = sr_racersFrame(s_racers, far);
     g_ndsGx.racers = n;
     int faces = 0;
+    s_racerElF = s_racerElV = 0;
     uint32_t lastTex = 0xFFFFFFFFu, lastPal = 0xFFFFFFFFu;
     memset(g_ndsRacerDbg, 0, sizeof g_ndsRacerDbg);
     for (int r = 0; r < n; r++) {
@@ -476,7 +510,8 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
             {   /* the baked list of this limb (flat colour); baked again when the textures were laid out again or the model changed */
                 struct ModelLists *ml = modelLists(m);
                 struct LimbList *ll = &ml->limb[l];
-                if (l < SR_RACER_LIMBS && ll->key != dlKey()) bakeLimb(m, l, ml);
+                const uint32_t key = (dlKey() * 3u + (uint32_t)g_ndsCull) * 2u + (rd->mirror != 0);
+                if (l < SR_RACER_LIMBS && ll->key != key) bakeLimb(m, l, ml, rd->mirror, key);
                 if (l < SR_RACER_LIMBS && !ll->failed) {
                     if (!ll->w) continue; /* no face of this limb has a texture */
                     if (*verts + ll->nverts > VERTEX_BUDGET) continue;
@@ -488,6 +523,7 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
                     }
                     glCallList(ll->w);
                     *verts += ll->nverts, faces += ll->nfaces;
+                    s_racerElF += ll->elF, s_racerElV += ll->elV;
                     dbg->faces += ll->nfaces, dbg->noTex += ll->noTex, dbg->page1 += ll->page1;
                     lastTex = ll->lastTex != 0xFFFFFFFFu ? ll->lastTex : lastTex;
                     lastPal = ll->lastPal != 0xFFFFFFFFu ? ll->lastPal : lastPal;
@@ -497,7 +533,7 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
             }
 #endif
             for (int quad = 0; quad < 2; quad++) {
-                GFX_BEGIN = quad ? 1 : 0; /* quads, then triangles */
+                uint32_t fmt = 0; /* quads, then triangles */
                 const struct SrCharFace *f = &m->faces[L->ffirst];
                 for (unsigned k = 0; k < L->fcount; k++, f++) {
                     FIFO_SAMPLE();
@@ -507,6 +543,12 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
                     if (!ts->tex) { dbg->noTex++; continue; }
                     if (ts->tex != lastTex) { GFX_TEX_FORMAT = TEXWORD(ts->tex); s_uvSh = UVSH(ts->tex); lastTex = ts->tex; }
                     if (ts->pal != lastPal) { GFX_PAL_FORMAT = ts->pal; lastPal = ts->pal; }
+                    if (racerFmt(f->flags, rd->mirror) != fmt) {
+                        fmt = racerFmt(f->flags, rd->mirror);
+                        GFX_POLY_FORMAT = fmt;
+                        GFX_BEGIN = quad ? 1 : 0;
+                    }
+                    if (fmt != racerFmt(4, rd->mirror)) s_racerElF++, s_racerElV += quad ? 4 : 3;
                     int umn = f->u0, umx = f->u0, tmn = f->t0, tmx = f->t0;
                     const int nv = quad ? 4 : 3;
                     const uint8_t fu[4] = {f->u0, f->u1, f->u2, f->u3}, ft[4] = {f->t0, f->t1, f->t2, f->t3};
@@ -536,7 +578,7 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
  * distance, faces wholly past 0.9 dropped). The tone is the panorama's mean colour; like the PlayStation's, it tints
  * and darkens the far track through the texture modulation, it does not turn it into the sky colour. ---- */
 static int32_t s_fog0, s_fog1, s_fogK; /* world units; K = 4096 * 256 / (fog1 - fog0) */
-static int s_fogOn;
+NDS_DTCM_BSS static int s_fogOn;
 static int s_tone[3];                  /* the tone as 5-bit GPU colour channels */
 
 static void fogSetup(int32_t far)
@@ -595,7 +637,7 @@ static inline int32_t zOf(const ZRow *r, int x, int y, int z)
     return ((r->a * x + r->b * y + r->c * z) >> 12) + r->tz;
 }
 
-static uint32_t s_lastTex, s_lastPal;
+NDS_DTCM_BSS static uint32_t s_lastTex, s_lastPal;
 
 static inline void bindTex(const NdsTexSlot *t)
 {
@@ -641,17 +683,17 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
  * second triangle may still face the eye). Those draw both sides here, every other face goes out with the geometry
  * engine's cull. Which winding the engine takes for front is not known without a console, so the mode can be cycled in a
  * race with L + R held and SELECT: 0 off, 1 cull back, 2 cull front (g_ndsCull, shown on statistics page 1). */
-int g_ndsFarPct = FAR_PERCENT; /* runtime: L + R + Up / Down move it by 5 (platform_nds.c), 15 .. 100 */
-int g_ndsCull = 2; /* user, 2026-12-19: "front" is the one that looks right */
-static uint32_t s_curFmt; /* the polygon format last written for the track / decorations (alpha, cull, id) */
-static int s_trackAlpha = 31; /* Radiant Emerald's track is a little translucent (user, 2026-12-20: about 20 %); everything else opaque */
+//int g_ndsFarPct = FAR_MAX_PCT; /* runtime: L + R + Up / Down move it by 5 (platform_nds.c), 15 .. 100 */
+NDS_DTCM_DATA int g_ndsCull = 2; /* user, 2026-12-19: "front" is the one that looks right */
+NDS_DTCM_BSS static uint32_t s_curFmt; /* the polygon format last written for the track / decorations (alpha, cull, id) */
+NDS_DTCM_DATA static int s_trackAlpha = 31; /* Radiant Emerald's track is a little translucent (user, 2026-12-20: about 20 %); everything else opaque */
 #define TRACK_FMT(alpha, cb) (POLY_ALPHA(alpha) | (cb) | POLY_ID(1))
 /* The faces the engine culls take no room in its polygon / vertex memory, so the budget counts them by the share that the last
  * frame's real memory showed they keep (Q8: 256 = all of them, as before the culling). savP / savV: what this frame's culled-
  * eligible faces were counted too much, in Q8 (the loops compare faces - (savP >> 8)). */
 unsigned g_ndsShare = 256; /* s_shareP for statistics page 1 */
-static unsigned s_shareP = 256, s_shareV = 256, s_savP, s_savV;
-static int s_elF, s_elV, s_extraF, s_extraV; /* this frame: eligible faces and their vertices; polygons drawn after the track (billboards) */
+NDS_DTCM_DATA static unsigned s_shareP = 256, s_shareV = 256, s_savP, s_savV;
+NDS_DTCM_BSS static int s_elF, s_elV, s_extraF, s_extraV; /* this frame: eligible faces and their vertices; polygons drawn after the track (billboards) */
 static int s_lastTotF, s_lastTotV, s_lastElF, s_lastElV; /* the last frame's counts */
 #define FACES_NOW(faces) ((faces) - (int)(s_savP >> 8))
 #define VERTS_NOW(verts) ((verts) - (int)(s_savV >> 8))
@@ -701,7 +743,6 @@ static uint8_t s_drawnPrev[KEEP_IDX], s_drawnNow[KEEP_IDX], s_stepPrev[KEEP_IDX]
 
 /* ---- the ground grid (RenderPlayfieldGridD3D): 128 x 128 tiles at y = 0 ------------------------------------- */
 
-#define LOD_PCT (LOD_ABS_PCT * 100 / g_ndsFarPct) /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
 
 static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
 {
@@ -774,7 +815,7 @@ NDS_ITCM static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int3
     const struct SrGridInfo *g = s_grid;
     const int32_t asx = g->sx < 0 ? -g->sx : g->sx, asz = g->sz < 0 ? -g->sz : g->sz;
     const int32_t radius = ((asx + asz) * 4 * 3 / 4) >> 4; /* > half the diagonal of 4 x 4 tiles */
-    const int32_t farG = far * GROUND_FAR_PCT / g_ndsFarPct; /* the flat ground sees further (user, 2026-12-19: 60 %): a few quads, far blocks are one each */
+    const int32_t farG = (int32_t)(uint16_t)g_farClipDepth * 8 * GROUND_FAR_PCT / 100; /* the flat ground sees further (user, 2026-12-19: 60 %): a few quads, far blocks are one each */
     const int32_t span = farG + radius;
     const uint32_t colour = gxColour(g->rgb & 0x7FFF);
     int32_t c0 = (int32_t)(((int64_t)(cx - (g->sx > 0 ? span : -span)) * 16 - g->x0) / ((int64_t)g->sx * 4)) - 1;
@@ -786,7 +827,7 @@ NDS_ITCM static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int3
     if (c1 > 31) c1 = 31;
     if (r1 > 31) r1 = 31;
     if (c0 > c1 || r0 > r1) return;
-    const int32_t lodW = s_glod ? far * LOD_PCT / 100 : 0x7fffffff;
+    const int32_t lodW = s_glod ? (int32_t)(uint16_t)g_farClipDepth * 8 * LOD_ABS_PCT / 100 : 0x7fffffff; /* past it: the LOD page (D63) */
     const int fogOn = s_fogOn;
     const uint32_t base15 = g->rgb & 0x7FFF;
     const NdsTexSlot *gslot = ndsGroundSlots(), *lslot = ndsLodSlots();
@@ -1251,6 +1292,174 @@ static void drawSky(const int16_t m[9])
 }
 
 
+#ifndef NDS_NO_DLIST
+/* everything is baked display lists for DS, because, well, it's the best.
+ * parts and decorations are packed once into a ring and sent by DMA from then on,
+ * so the per-frame calculation is only view test and mtx. */
+#define WL_ENTRIES 1536 /* parts + decorations + pieces: 1418 on the largest course */
+#define WL_BAKES   12
+#define WL_WORDS   (192 * 1024 / 4)
+struct WorldList {
+    uint32_t key;   /* 0: none */
+    uint32_t start; /* monotonic word offset into the ring */
+    uint16_t nverts, nfaces, elF, elV, merged, strips, notex;
+};
+static struct WorldList s_wl[WL_ENTRIES];
+static uint32_t *s_ring, s_ringWords, s_ringHead;
+static unsigned s_bakes;
+
+static void worldListsReset(void) /* a course change */
+{
+    memset(s_wl, 0, sizeof s_wl);
+    s_ringHead = 0;
+    if (!s_ring) /* kept from course to course; less, or nothing (drawn by hand), if memory is short */
+        for (s_ringWords = WL_WORDS; s_ringWords >= WL_WORDS / 4 && !(s_ring = (uint32_t *)malloc(s_ringWords * 4)); s_ringWords /= 2) {}
+}
+
+static inline uint32_t wlKey(unsigned step) { return (((g_ndsBindGen + 1u) << 4) | ((unsigned)g_ndsCull << 2) | step); }
+
+/* the finished list (s_rlTmp[1..]) into the ring */
+static void wlStore(struct WorldList *e, const DlBuild *b, uint32_t key)
+{
+    if (b->over) return;
+    e->key = key;
+    if (!e->nfaces) return;
+    const uint32_t n = b->n + 1;
+    uint32_t off = s_ringHead % s_ringWords;
+    if (off + n > s_ringWords) s_ringHead += s_ringWords - off, off = 0;
+    e->start = s_ringHead;
+    s_ringHead += n;
+    s_rlTmp[0] = b->n;
+    memcpy(s_ring + off, s_rlTmp, n * 4);
+    DC_FlushRange(s_ring + off, n * 4);
+}
+
+static void wlVertex(DlBuild *b, const struct SrVertex *v, uint32_t colour, int u, int t, int sh)
+{
+    dlVertex(b, colour, u >> sh, t >> sh, ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x, (uint16_t)v->z);
+}
+
+/* the same faces, strips and formats as the hand-written loop in ndsWorldDraw */
+static void bakePart(struct WorldList *e, const struct SrPart *p, unsigned lodStep, const NdsTexSlot *slot, unsigned slotCount, uint32_t key)
+{
+    DlBuild b;
+    dlInit(&b, s_rlTmp + 1, RL_TMP_WORDS);
+    memset(e, 0, sizeof *e);
+    const struct SrVertex *v = &s_pv[p->vfirst];
+    const struct SrStripFace *f = &s_pf[p->ffirst];
+    int open = 0, stU3 = 0, stW3 = 0, stU2 = 0, stW2 = 0;
+    const struct SrVertex *stQ3 = 0, *stQ2 = 0;
+    uint32_t stC3 = 0, stC2 = 0, stTex = 0, stPal = 0, stCull = 0, lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu, lf = 0xFFFFFFFFu;
+    for (unsigned k = 0; k < p->fcount;) {
+        const unsigned ti = f[k].tref;
+        unsigned run = 1;
+        while (run < lodStep && k + run < p->fcount && f[k + run].tref == ti && ((f[k + run].flags ^ f[k].flags) & 0x83) == 0) run++;
+        const unsigned last = k + run - 1;
+        const struct SrStripFace *fk = &f[k];
+        k += run;
+        if (ti >= slotCount || !slot[ti].tex) { e->notex++; continue; }
+        const struct SrVertex *q0 = &v[2 * (k - run)], *q1 = &v[2 * (k - run) + 1], *q2 = &v[2 * last + 3], *q3 = &v[2 * last + 2];
+        int u[4], w[4];
+        texCorners(&s_tref[ti], 4, u, w);
+        uint32_t c0, c1, c2, c3;
+        if (fk->flags & 0x80) c0 = c1 = c2 = c3 = gxColour(fk->flat);
+        else c0 = gxColour(q0->rgb & 0x7FFF), c1 = gxColour(q1->rgb & 0x7FFF), c2 = gxColour(q2->rgb & 0x7FFF), c3 = gxColour(q3->rgb & 0x7FFF);
+        const uint32_t cb = cullFor(fk->flags, s_ccT ? &s_ccT[fk - s_pf] : 0, &v[2 * (k - run)], &v[2 * (k - run) + 1], &v[2 * (k - run) + 3]);
+        const uint32_t tex = slot[ti].tex, pal = slot[ti].pal;
+        const int sh = (int)UVSH(tex);
+        const int cont = open && q0 == stQ3 && q1 == stQ2 && u[0] == stU3 && w[0] == stW3 && u[1] == stU2 && w[1] == stW2
+                         && c0 == stC3 && c1 == stC2 && tex == stTex && pal == stPal && cb == stCull;
+        if (cont) {
+            if (cb != POLY_CULL_NONE) e->elF++, e->elV += 2;
+            wlVertex(&b, q3, c3, u[3], w[3], sh);
+            wlVertex(&b, q2, c2, u[2], w[2], sh);
+            e->nverts += 2, e->strips++;
+        } else {
+            if (tex != lt) dlCmd(&b, DL_OP_TEXFMT, 1, TEXWORD(tex), 0), lt = tex;
+            if (pal != lp) dlCmd(&b, DL_OP_PALFMT, 1, pal, 0), lp = pal;
+            if (TRACK_FMT(s_trackAlpha, cb) != lf) lf = TRACK_FMT(s_trackAlpha, cb), dlCmd(&b, DL_OP_POLYFMT, 1, lf, 0);
+            if (cb != POLY_CULL_NONE) e->elF++, e->elV += 4;
+            dlCmd(&b, DL_OP_BEGIN, 1, 3, 0);
+            wlVertex(&b, q0, c0, u[0], w[0], sh);
+            wlVertex(&b, q1, c1, u[1], w[1], sh);
+            wlVertex(&b, q3, c3, u[3], w[3], sh);
+            wlVertex(&b, q2, c2, u[2], w[2], sh);
+            e->nverts += 4;
+        }
+        open = 1, stQ3 = q3, stQ2 = q2, stU3 = u[3], stW3 = w[3], stU2 = u[2], stW2 = w[2];
+        stC3 = c3, stC2 = c2, stTex = tex, stPal = pal, stCull = cb;
+        e->nfaces++;
+        if (run > 1) e->merged += (uint16_t)run;
+    }
+    if (open) dlCmd(&b, DL_OP_END, 0, 0, 0);
+    dlGroup(&b);
+    wlStore(e, &b, key);
+}
+
+static void bakeDeco(struct WorldList *e, const struct SrVertex *dv, const struct SrDecoFace *df, unsigned nf, const NdsTexSlot *slot,
+                     unsigned slotCount, uint32_t key)
+{
+    DlBuild b;
+    dlInit(&b, s_rlTmp + 1, RL_TMP_WORDS);
+    memset(e, 0, sizeof *e);
+    uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu, lf = 0xFFFFFFFFu;
+    for (int quad = 0; quad < 2; quad++) {
+        int open = 0;
+        const struct SrDecoFace *f = df;
+        for (unsigned k = 0; k < nf; k++, f++) {
+            if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
+            const unsigned ti = f->tref;
+            if (ti >= slotCount || !slot[ti].tex) { e->notex++; continue; }
+            const unsigned hi = f->hi;
+            const unsigned s0 = f->i0 | ((hi & 1u) << 8), s1 = f->i1 | ((hi & 2u) << 7),
+                           s2 = f->i2 | ((hi & 4u) << 6), s3 = quad ? f->i3 | ((hi & 8u) << 5) : s2;
+            const uint32_t cb = cullFor(f->flags, s_ccD ? &s_ccD[f - s_df] : 0, &dv[s0], &dv[s1], &dv[s2]);
+            const uint32_t tex = slot[ti].tex, pal = slot[ti].pal;
+            const int sh = (int)UVSH(tex);
+            if (tex != lt) dlCmd(&b, DL_OP_TEXFMT, 1, TEXWORD(tex), 0), lt = tex;
+            if (pal != lp) dlCmd(&b, DL_OP_PALFMT, 1, pal, 0), lp = pal;
+            if (TRACK_FMT(31, cb) != lf) { /* the format is latched at BEGIN */
+                lf = TRACK_FMT(31, cb);
+                dlCmd(&b, DL_OP_POLYFMT, 1, lf, 0);
+                open = 0;
+            }
+            if (!open) dlCmd(&b, DL_OP_BEGIN, 1, quad ? 1 : 0, 0), open = 1;
+            if (cb != POLY_CULL_NONE) e->elF++, e->elV += quad ? 4 : 3;
+            int u[4], w[4];
+            texCorners(&s_tref[ti], quad ? 4 : 3, u, w);
+            wlVertex(&b, &dv[s0], gxColour(dv[s0].rgb & 0x7FFF), u[0], w[0], sh);
+            wlVertex(&b, &dv[s1], gxColour(dv[s1].rgb & 0x7FFF), u[1], w[1], sh);
+            wlVertex(&b, &dv[s2], gxColour(dv[s2].rgb & 0x7FFF), u[2], w[2], sh);
+            if (quad) wlVertex(&b, &dv[s3], gxColour(dv[s3].rgb & 0x7FFF), u[3], w[3], sh);
+            e->nverts += quad ? 4 : 3, e->nfaces++;
+        }
+        if (open) dlCmd(&b, DL_OP_END, 0, 0, 0);
+    }
+    dlGroup(&b);
+    wlStore(e, &b, key);
+}
+
+static inline int wlValid(const struct WorldList *e, uint32_t key)
+{
+    return e->key == key && (!e->nfaces || s_ringHead - e->start <= s_ringWords);
+}
+
+/* sends a valid list if all of it fits this frame's budget (else the hand-written loop draws what fits); 1 = done */
+static int wlSend(const struct WorldList *e, int *verts, int *faces)
+{
+    if (VERTS_NOW(*verts) + e->nverts > VERTEX_BUDGET || FACES_NOW(*faces) + g_ndsGx.racerFaces + e->nfaces >= POLY_BUDGET) return 0;
+    skipT += e->notex;
+    if (!e->nfaces) return 1;
+    glCallList(s_ring + e->start % s_ringWords);
+    *verts += e->nverts, *faces += e->nfaces;
+    s_elF += e->elF, s_elV += e->elV;
+    s_savP += (256 - s_shareP) * (unsigned)e->elF, s_savV += (256 - s_shareV) * (unsigned)e->elV;
+    g_ndsGx.strips += e->strips, g_ndsGx.stripFaces += e->merged;
+    s_lastTex = s_lastPal = s_curFmt = 0xFFFFFFFFu; /* the list set its own: the next face drawn by hand sets them again */
+    return 1;
+}
+#endif
+
 void ndsWorldDraw(void)
 {
     uint32_t gen = 0;
@@ -1280,16 +1489,11 @@ void ndsWorldDraw(void)
     if (!s_info || !s_parts || !s_pv || !s_pf || !s_tref) return;
 
     g_ndsGx.stripFaces = g_ndsGx.stripSame = g_ndsGx.stripUv = g_ndsGx.strips = 0;
-    g_ndsGx.polyRam = GFX_POLYGON_RAM_USAGE;
-    g_ndsGx.vtxRam = GFX_VERTEX_RAM_USAGE;
 
     const int32_t cx = g_camIntX, cy = g_camIntY, cz = g_camIntZ;
     int16_t m[9];
     static const unsigned kUsed[9] = {0, 4, 8, 1, 5, 9, 2, 6, 10}; /* draw_frame.cpp gameCamera */
     for (unsigned i = 0; i < 9; i++) m[i] = (int16_t)g_viewMtx[kUsed[i]];
-    /* the draw distance follows the geometry engine's room: when the last frame filled it, the far end (and the fog
- * that hides it) comes in; when it had plenty left, it goes back out to the target */
-    static int s_farPct = FAR_PERCENT;
     /* the frame must fit its 33 ms: the geometry engine's time per polygon is what is spent (the CPU waits on its FIFO),
      * so the polygon budget follows the measured work of the last frame (platform_frame), 2000 .. 900 */
     {   /* slow: the average of 45 frames moves the budget by one step, so that the distance does not pulse */
@@ -1320,13 +1524,27 @@ void ndsWorldDraw(void)
         g_ndsShare = s_shareP;
         s_savP = s_savV = 0, s_elF = s_elV = 0, s_extraF = s_extraV = 0;
     }
-    /* the distance of the first working builds (user, 2026-12-17): it shrinks while the geometry engine's room is full
-     * and grows back when there is room; the polygon budget is fixed at 2000 */
-    int hit = g_ndsGx.polyRam > POLY_BUDGET || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
-    (void)hit; /* fixed at FAR_PERCENT for everything (user, 2026-12-17): no adaptation; the polygon cap is the engine's own 2048 */
-    s_farPct = g_ndsFarPct;
+    /* dynamic draw distance: count racers in view first, then scale based on poly count of last frame and if frame drops occur */
+    const int32_t pcFar = (int32_t)(uint16_t)g_farClipDepth * 8;
+    sr_racersLoad(); /* reads the race's racer packs when the set changed (once per race) */
+    const int nRacers = sr_racersFrame(s_racers, pcFar * FAR_MAX_PCT / 100);
+    static int s_fbQ = FAR_START_PCT * 4, s_farPct = FAR_START_PCT; /* s_fbQ: quarter percents */
+    {
+        int cap = FAR_MAX_PCT - (nRacers > 1 ? nRacers - 1 : 0) * FAR_PER_RACER;
+        if (cap < FAR_MIN_PCT) cap = FAR_MIN_PCT;
+        const int polys = g_ndsGx.polyRam, work = g_ndsGx.workMs;
+        if (skipV + skipP > 0 || polys > POLY_FULL || g_ndsGx.vtxRam > VERTEX_BUDGET - 300) s_fbQ -= 8; /* still last frame's counts */
+        else if (work > WORK_HIGH_MS || polys > POLY_HIGH || g_ndsGx.vtxRam > VERTEX_BUDGET - 700) s_fbQ -= 4;
+        else if (polys < POLY_EMPTY) s_fbQ += 4;
+        else if (polys < POLY_LOW) s_fbQ += 2;
+        if (s_fbQ < FAR_MIN_PCT * 4) s_fbQ = FAR_MIN_PCT * 4;
+        if (s_fbQ > cap * 4) s_fbQ = cap * 4;
+        const int want = s_fbQ / 4;
+        const int d = want - s_farPct; /* 2 % a frame at most */
+        s_farPct += d > 2 ? 2 : d < -2 ? -2 : d;
+    }
     g_ndsGx.farPct = s_farPct;
-    int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
+    int32_t far = pcFar * s_farPct / 100;
     if (far < 1024) far = 1024;
 
     /* parts and decorations that can be seen, nearest first (idx < nparts: a part, else decoration idx - nparts) */
@@ -1364,7 +1582,7 @@ void ndsWorldDraw(void)
         }
     }
     {   /* nearest first in 128 depth bins (order inside a bin is the file's) */
-        static unsigned bins[129];
+        NDS_DTCM_BSS static unsigned bins[129];
         for (int i = 0; i <= 128; i++) bins[i] = 0;
         const uint32_t inv = (uint32_t)((128u << 16) / (uint32_t)(far > 0 ? far : 1)); /* one division */
         for (unsigned i = 0; i < nc; i++) {
@@ -1398,7 +1616,9 @@ void ndsWorldDraw(void)
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(6);
     s_zBias = 6;
     loadProjection(far + far / 2, 0);
-    drawRacers(far, &verts);
+    drawRacers(nRacers, &verts);
+    s_elF += s_racerElF, s_elV += s_racerElV;
+    s_savP += (256 - s_shareP) * (unsigned)s_racerElF, s_savV += (256 - s_shareV) * (unsigned)s_racerElV;
     PHASE(3);
     s_zBias = 0;
     loadProjection(far + far / 2, 0);
@@ -1411,6 +1631,9 @@ void ndsWorldDraw(void)
 
     unsigned slotCount = 0;
     const NdsTexSlot *slot = ndsTexSlots(&slotCount);
+#ifndef NDS_NO_DLIST
+    s_bakes = 0;
+#endif
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
 
     /* the track first (nearest to farthest), then the decorations with what is left, at most 35 % of the budget: the
@@ -1444,6 +1667,17 @@ void ndsWorldDraw(void)
                 s_stepPrev[idx] = (uint8_t)lodStep;
             }
             const int facesBefore = faces;
+#ifndef NDS_NO_DLIST
+            if (!fading && s_ring && idx < WL_ENTRIES) {
+                struct WorldList *e = &s_wl[idx];
+                const uint32_t key = wlKey(lodStep);
+                if (!wlValid(e, key) && s_bakes < WL_BAKES) s_bakes++, bakePart(e, p, lodStep, slot, slotCount, key);
+                if (wlValid(e, key) && wlSend(e, &verts, &faces)) {
+                    if (faces > facesBefore && idx < KEEP_IDX) s_drawnNow[idx] = 1;
+                    continue;
+                }
+            }
+#endif
             /* Quad strips: a part is a row of quads whose vertices 2k, 2k + 1 are shared with the next face. When the next face
              * carries the same texture slot, culling, colours and texture coordinates on the shared edge, it goes out as the
              * strip's next pair of vertices (2 instead of 4); anything else starts a new strip. (user + a reviewer, 2026-12-20) */
@@ -1541,6 +1775,16 @@ void ndsWorldDraw(void)
                     df += cl->ffirst;
                     nf = cl->nfaces;
                 }
+#ifndef NDS_NO_DLIST
+                const unsigned wli = d->ccount && s_dcl ? np + nd + d->cfirst + pc : np + di;
+                if (!fading && s_ring && wli < WL_ENTRIES) {
+                    struct WorldList *e = &s_wl[wli];
+                    const uint32_t key = wlKey(1);
+                    if (!wlValid(e, key) && s_bakes < WL_BAKES) s_bakes++, bakeDeco(e, dv, df, nf, slot, slotCount, key);
+                    const int before = faces;
+                    if (wlValid(e, key) && wlSend(e, &verts, &faces)) { decoFaces += faces - before; continue; }
+                }
+#endif
                 for (int quad = 0; quad < 2; quad++) {
                     GFX_BEGIN = quad ? 1 : 0;
                     const struct SrDecoFace *f = df;
@@ -1597,7 +1841,7 @@ void ndsWorldDraw(void)
         memset(s_drawnNow, 0, tot);
     }
 
-    drawObjects(far * OBJ_FAR_PCT / g_ndsFarPct);
+    drawObjects(pcFar * OBJ_FAR_PCT / 100);
     s_lastElF = s_elF, s_lastElV = s_elV;
     s_lastTotF = faces + g_ndsGx.racerFaces + s_extraF, s_lastTotV = verts + s_extraV; /* verts already holds the racers' */
     PHASE(6);
@@ -1609,6 +1853,10 @@ void ndsWorldDraw(void)
     g_ndsGx.skipped = skipped;
     g_ndsGx.skipV = skipV, g_ndsGx.skipP = skipP, g_ndsGx.skipT = skipT;
 
+    /* frame's poly/vtx count, read before stale */
+    while (GFX_STATUS & (1u << 27)) {} /* wait for gx fifo empty */
+    g_ndsGx.polyRam = GFX_POLYGON_RAM_USAGE;
+    g_ndsGx.vtxRam = GFX_VERTEX_RAM_USAGE;
     glFlush(1); /* translucent polygons in submission order (GL_TRANS_MANUALSORT); swap at the next vertical blank */
 }
 

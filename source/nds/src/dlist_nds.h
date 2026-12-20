@@ -9,6 +9,7 @@
 #define DL_OP_COLOR  0x20
 #define DL_OP_TEXCRD 0x22
 #define DL_OP_VTX16  0x23
+#define DL_OP_POLYFMT 0x29
 #define DL_OP_TEXFMT 0x2A
 #define DL_OP_PALFMT 0x2B
 #define DL_OP_BEGIN  0x40
