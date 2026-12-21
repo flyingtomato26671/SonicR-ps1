@@ -32,7 +32,7 @@ OBJS     := $(SDL_OBJS) $(PS1_OBJS) $(NDS_OBJS)
 
 # SONICR_PS1: the shared logic without floating point (sr_imath), pools at the PlayStation's measured capacities.
 GAME_DEFS := -DARM9 -DSONICR_SDL -DSONICR_PS1 -DSONICR_PS1_CONSOLE -DSR_NODRAW -DSONICR_NDS \
-             -DDATA_DIR='"fat:/sonicr"'
+             -DDATA_DIR='"."'
 GAME_INCS := -I$(NDS_SRCDIR) -I../sdl/src -I../sdl/src/sound -I../sdl/src/input \
              -I../sdl/oracle/shim -I../sdl/oracle -I../sdl/twin -I../ps1 -I../ps1/game
 

@@ -34,6 +34,7 @@
 extern int g_ndsCull; /* world_nds.c */
 //extern int g_ndsFarPct;
 extern int g_ndsMapDbg[8]; /* sub_nds.c */
+extern int g_minimapToggle, g_minimapConfig;
 extern unsigned g_ndsShare;
 #include "sonicr_globals.h"
 #include "nds_gx.h"
@@ -213,7 +214,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "normal%d position%d loop%d", TENTHS_P(w[18]), TENTHS_P(w[19]), TENTHS_P(w[20]));
                 snprintf(l[4], 32, "trkobj%d obj+rings%d", TENTHS_P(w[6]), TENTHS_P(w[10]));
                 snprintf(l[5], 32, "music%d mix%d stk%d", TENTHS_P(g_ndsMusicWorst), TENTHS_P(g_ndsMixWorst), (int)sr_ndsStackLeft());
-                snprintf(l[6], 32, "map q%d g1 %d %dx%d lit%d rd%d ok%d", g_ndsMapDbg[0], g_ndsMapDbg[1], g_ndsMapDbg[2] >> 8, g_ndsMapDbg[2] & 255, g_ndsMapDbg[3], g_ndsMapDbg[4], g_ndsMapDbg[5]);
+                snprintf(l[6], 32, "map g1:%d tg%d cf%d call%d lit%d", g_ndsMapDbg[1], g_minimapToggle, g_minimapConfig, g_ndsMapDbg[7], g_ndsMapDbg[3]);
                 for (int i = 1; i < 21; i++) s_logicWorst[i] = 0;
                 g_ndsMusicWorst = 0, g_ndsMixWorst = 0;
             }
@@ -362,7 +363,7 @@ int platform_init(int width, int height, int fullscreen, const char *title)
 {
     (void)width; (void)height; (void)fullscreen; (void)title;
     pickCourse();
-    iprintf("platform_init: data dir ok\n"); /* reached only after chdir(fat:/sonicr) and the SONICR.BIT probe */
+    iprintf("platform_init: data dir ok\n"); /* reached only after chdir(the data folder) and the SONICR.BIT probe */
     return 0; /* the hardware is set up in main() */
 }
 
@@ -372,14 +373,16 @@ void platform_shutdown(void) {}
  * fat:/sonicr). The first that opens as a folder is the one used. */
 const char *platform_base_path(void)
 {
-    static const char *const cand[] = {DATA_DIR, "sd:/sonicr", "fat:/sonicr", "/sonicr", "sd:/SonicR", "fat:/SonicR"};
+    static const char *const cand[] = {"sd:/sonicr", "fat:/sonicr", "/sonicr", "sd:/SonicR", "fat:/SonicR"};
     static const char *chosen;
     if (chosen) return chosen;
     for (unsigned i = 0; i < sizeof cand / sizeof cand[0]; i++) {
         DIR *d = opendir(cand[i]);
         if (d) { closedir(d); chosen = cand[i]; return chosen; }
     }
-    return DATA_DIR; /* none opens: main() reports the folder it tried */
+    iprintf("data folder not found; tried:\n");
+    for (unsigned i = 0; i < sizeof cand / sizeof cand[0]; i++) iprintf(" %s\n", cand[i]);
+    return cand[1]; /* none opens: main() reports the folder it tried */
 }
 int platform_audio_init(void) { return 0; }
 void platform_audio_shutdown(void) {}

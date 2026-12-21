@@ -28,7 +28,7 @@ mkdir -p "$WORK/obj"
 
 INC=(-I"$NDS/src" -I"$SDL/src" -I"$SDL/src/sound" -I"$SDL/src/input" -I"$SDL/oracle/shim" -I"$SDL/oracle"
      -I"$SDL/twin" -I"$PS1" -I"$PS1/game")
-DEF=(-DSONICR_SDL -DSONICR_PS1 -DSONICR_PS1_CONSOLE -DSR_NODRAW -DSONICR_NDS "-DDATA_DIR=\"fat:/sonicr\"")
+DEF=(-DSONICR_SDL -DSONICR_PS1 -DSONICR_PS1_CONSOLE -DSR_NODRAW -DSONICR_NDS "-DDATA_DIR=\".\"")
 # The PS1 headers assert struct sizes for a 32-bit target (front.h: sizeof(SrFrontModel) == 88). This host is 64-bit, so
 # the asserts are compiled out here; the ARM build (make -C source/nds) is where they are checked, pointers being 32 bits.
 DEF+=("-D_Static_assert(a,b)=")
