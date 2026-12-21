@@ -31,8 +31,7 @@
 #include "pad_bits.h"
 #include "sonicr_types.h"
 #include <dirent.h>
-extern int g_ndsCull; /* world_nds.c */
-//extern int g_ndsFarPct;
+extern int g_ndsWide; /* world_nds.c */
 extern int g_ndsMapDbg[8]; /* sub_nds.c */
 extern int g_minimapToggle, g_minimapConfig;
 extern unsigned g_ndsShare;
@@ -165,7 +164,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d kept%d%%", g_ndsGx.polyRam, g_ndsGx.vtxRam, (int)(g_ndsShare * 100 / 256));
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
-                snprintf(l[6], 32, "skip v%d p%d t%d cull %s", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT, g_ndsCull == 0 ? "off" : g_ndsCull == 1 ? "back" : "front");
+                snprintf(l[6], 32, "skip v%d p%d t%d wide %s", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT, g_ndsWide ? "on" : "off");
             } else if (page == 4) { /* every texture page: owner, bits, KiB, h = halved */
                 snprintf(l[0], 32, "[5/5] pages %d/512K pal %d", g_ndsGx.texKb, g_ndsGx.pals);
                 for (int r = 1; r < 7; r++) l[r][0] = 0;
@@ -210,7 +209,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "normal%d position%d loop%d", TENTHS_P(w[18]), TENTHS_P(w[19]), TENTHS_P(w[20]));
                 snprintf(l[4], 32, "trkobj%d obj+rings%d", TENTHS_P(w[6]), TENTHS_P(w[10]));
                 snprintf(l[5], 32, "music%d mix%d stk%d", TENTHS_P(g_ndsMusicWorst), TENTHS_P(g_ndsMixWorst), (int)sr_ndsStackLeft());
-                snprintf(l[6], 32, "map g1:%d tg%d cf%d call%d lit%d", g_ndsMapDbg[1], g_minimapToggle, g_minimapConfig, g_ndsMapDbg[7], g_ndsMapDbg[3]);
+                { int fd[4]; ndsFrontStats(fd); snprintf(l[6], 32, "front fs%d ok%d nul%d tex%dK", fd[0], fd[1], fd[2], g_ndsGx.texKb); };
                 for (int i = 1; i < 21; i++) s_logicWorst[i] = 0;
                 g_ndsMusicWorst = 0, g_ndsMixWorst = 0;
             }
@@ -298,16 +297,11 @@ static unsigned short pad_bits(void)
 {
     scanKeys();
     const uint32_t k = keysHeld();
-    {   /* L + R held, Y pressed: the face culling mode (off / back / front), see world_nds.c */
+    {   /* L + R held, Y pressed: the widescreen squash for a 3DS's 16:10 top screen (world_nds.c g_ndsWide) */
         static int wasY;
         const int y = (k & KEY_L) && (k & KEY_R) && (k & KEY_Y);
-        if (y && !wasY) g_ndsCull = (g_ndsCull + 1) % 3;
+        if (y && !wasY) g_ndsWide ^= 1;
         wasY = y;
-        //static int wasU, wasD; /* L + R + Up / Down: the track and scenery distance +5 / -5 % of the PC's */
-        //const int u = (k & KEY_L) && (k & KEY_R) && (k & KEY_UP), d = (k & KEY_L) && (k & KEY_R) && (k & KEY_DOWN);
-        //if (u && !wasU && g_ndsFarPct < 100) g_ndsFarPct += 5;
-        //if (d && !wasD && g_ndsFarPct > 15) g_ndsFarPct -= 5;
-        //wasU = u, wasD = d;
     }
     unsigned short b = 0;
     if (k & KEY_LEFT)   b |= PAD_LEFT;

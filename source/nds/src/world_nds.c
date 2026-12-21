@@ -48,6 +48,7 @@ struct NdsRacerDbg g_ndsRacerDbg[5];
 // Draw distance of track and objects, scaled by the PC amnts
 #define GROUND_FAR_PCT 100   /* the flat ground's draw distance, % of the PC's */
 #define FAR_MIN_PCT      35
+extern int g_ndsWide; /* the 16:10 squash (defined below) */
 #define FAR_MAX_PCT      100 /* only self racer in view, use full draw distance */
 #define FAR_PER_RACER    5   /* additional racers in view lower the ceiling */
 #define FAR_START_PCT    50
@@ -177,7 +178,7 @@ static void loadProjection(int32_t far, int ground)
     int32_t a = (int32_t)((((int64_t)(far + n)) << 12) / (far - n));
     int32_t b = -(int32_t)((((int64_t)2 * far * n) << 12) / (far - n));
     MATRIX_CONTROL = GL_PROJECTION;
-    MATRIX_LOAD4x4 = 6554;  /* 1.6    = 204.8 / 128 */
+    MATRIX_LOAD4x4 = g_ndsWide ? 5461 : 6554;  /* 1.6    = 204.8 / 128; wide: x 5/6 (4:3 into 16:10) */
     MATRIX_LOAD4x4 = 0;
     MATRIX_LOAD4x4 = 0;
     MATRIX_LOAD4x4 = 0;
@@ -672,7 +673,7 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
     if (vz + r < 0 || vz - r > far) return 0;
     /* off the screen: |x| * 256 > 160 z + 302 r, and the same for y with 120 */
     int32_t ax = vx < 0 ? -vx : vx, ay = vy < 0 ? -vy : vy;
-    if (ax * 256 - 160 * vz > r * 302) return 0;
+    if (ax * 256 - (g_ndsWide ? 192 : 160) * vz > r * 302) return 0;
     if (ay * 256 - 120 * vz > r * 302) return 0;
     *vzOut = vz;
     return 1;
@@ -684,6 +685,7 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
  * engine's cull. Which winding the engine takes for front is not known without a console, so the mode can be cycled in a
  * race with L + R held and SELECT: 0 off, 1 cull back, 2 cull front (g_ndsCull, shown on statistics page 1). */
 //int g_ndsFarPct = FAR_MAX_PCT; /* runtime: L + R + Up / Down move it by 5 (platform_nds.c), 15 .. 100 */
+int g_ndsWide; /* the 16:10 squash for a 3DS (L + R + Y): the 3D view is rendered 5/6 as wide per unit angle, the display stretches it back */
 NDS_DTCM_DATA int g_ndsCull = 2; /* user, 2026-12-19: "front" is the one that looks right */
 NDS_DTCM_BSS static uint32_t s_curFmt; /* the polygon format last written for the track / decorations (alpha, cull, id) */
 NDS_DTCM_DATA static int s_trackAlpha = 31; /* Radiant Emerald's track is a little translucent (user, 2026-12-20: about 20 %); everything else opaque */
@@ -1113,7 +1115,8 @@ static int32_t heading(int32_t c, int32_t s)
 }
 
 /* a point of the PlayStation's 320 x 240 screen as GX clip coordinates (1.3.12) under an identity projection */
-static inline int skyX(int x) { return x * 128 / 5 - 4096; }
+static int s_skyWide; /* drawing the sky in the squash (the world is 5/6 as wide per angle: the panorama shows 6/5 as much) */
+static inline int skyX(int x) { return s_skyWide ? (x - 160) * 64 / 3 : x * 128 / 5 - 4096; }
 static inline int skyY(int y) { return 4096 - y * 512 / 15; }
 
 extern int g_ndsSkyShift; /* tex_nds.c */
@@ -1156,7 +1159,7 @@ static inline void skyFlat(int x, int y, uint32_t colour)
 /* The background, all at the far end of the depth range and drawn in the order that the first one drawn stays
  * (equal depth does not overwrite): the water rows, the panorama strips above the horizon, the water's flat fill.
  * The sky colour is the clear colour. Run before the 3D projection is loaded. */
-static void drawSky(const int16_t m[9])
+static void drawSkyImpl(const int16_t m[9])
 {
     const struct SrSkyStats *sk = sr_courseSky();
     if (!sk || !sk->valid) return;
@@ -1176,7 +1179,12 @@ static void drawSky(const int16_t m[9])
     int32_t scroll = (SKY_PAN_W - 1) - ((h * SKY_PAN_W) >> 12) + (SKY_PAN_W * kPanMult[s_info->course % 6]) / 256;
     while (scroll >= SKY_PAN_W) scroll -= SKY_PAN_W;
     while (scroll < 0) scroll += SKY_PAN_W;
-    const int startX = -(scroll & 255), band0 = scroll >> 8;
+    int startX = -(scroll & 255), band0 = scroll >> 8;
+    const int skyR = s_skyWide ? 360 : 320, skyL = s_skyWide ? -40 : 0; /* the squash shows 6/5 of the panorama: 40 pixels more a side */
+    if (s_skyWide) { /* start one band earlier */
+        band0 = band0 == 0 ? 6 : band0 - 1;
+        startX -= band0 == 6 ? SKY_BAND / 2 : SKY_BAND;
+    }
 
     MATRIX_CONTROL = GL_PROJECTION;
     MATRIX_IDENTITY = 0;
@@ -1223,7 +1231,7 @@ static void drawSky(const int16_t m[9])
             const uint32_t cT = waterCol(kWaterArgb[row]), cB = waterCol(kWaterArgb[rowE]);
             const int rB = rowE < 8 ? rowE : 7;
             int bx = startX, bandIdx = band0;
-            while (bx - WATER_SUB / 2 <= 320) {
+            while (bx - WATER_SUB / 2 <= skyR) {
                 const int p = bandIdx >> 1;
                 const int u0 = ((bandIdx & 1) && bandIdx != 6) ? 128 : 0;
                 /* mirrored rows: the horizon row samples the panel's bottom (v 63), row 7 its top (v 1) */
@@ -1234,8 +1242,8 @@ static void drawSky(const int16_t m[9])
                     const int jL = 1 + rB * 4 + (sub & 3), jR = 1 + rB * 4 + ((sub + 1) & 3);
                     const int xL = bx + sub * WATER_SUB, xR = xL + WATER_SUB;
                     const int xTL = xL + ny[iL], xTR = xR + ny[iR], xBL = xL + ny[jL], xBR = xR + ny[jR];
-                    if (xTL > 320 && xBR > 320) continue;
-                    if (xTR < 0 && xBL < 0) continue;
+                    if (xTL > skyR && xBR > skyR) continue;
+                    if (xTR < skyL && xBL < skyL) continue;
                     const int uL = u0 + sub * 16, uR = uL + 15 + 1;
                     GFX_COLOR = cT;
                     skyVtx(xTL, yT + nx[iL], uL, vT + 1);
@@ -1255,7 +1263,7 @@ static void drawSky(const int16_t m[9])
         GFX_BEGIN = 1;
         GFX_COLOR = 0x7FFF; /* white: the texel as it is */
         int bx = startX, bandIdx = band0;
-        while (bx <= 320) {
+        while (bx <= skyR) {
             const int wdt = bandIdx == 6 ? SKY_BAND / 2 : SKY_BAND;
             if (bx + wdt > 0) {
                 const int p = bandIdx >> 1;
@@ -1288,13 +1296,20 @@ static void drawSky(const int16_t m[9])
             GFX_TEX_FORMAT = 0; /* untextured */
             s_lastTex = 0;
             GFX_BEGIN = 1;
-            skyFlat(0, fillTop, fill);
-            skyFlat(320, fillTop, fill);
-            skyFlat(320, 240, fill);
-            skyFlat(0, 240, fill);
+            skyFlat(-48, fillTop, fill);
+            skyFlat(368, fillTop, fill);
+            skyFlat(368, 240, fill);
+            skyFlat(-48, 240, fill);
             GFX_END = 0;
         }
     }
+}
+
+static void drawSky(const int16_t m[9])
+{
+    s_skyWide = g_ndsWide;
+    drawSkyImpl(m);
+    s_skyWide = 0;
 }
 
 

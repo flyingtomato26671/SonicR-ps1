@@ -616,7 +616,7 @@ const NdsTexSlot *ndsLodSlots(void) { return s_lodTex; }
  * --------------------------------------------------------------------------------------------------------------- */
 #define FS_MAX 128
 enum { FS_FREE, FS_PENDING, FS_READY, FS_DIRTY };
-static struct { uint16_t tpage, clut, w; uint8_t state; NdsTexSlot s; } s_fs[FS_MAX];
+static struct { uint16_t tpage, clut, w; uint8_t state, half; NdsTexSlot s; } s_fs[FS_MAX];
 static unsigned s_nfs;
 static unsigned s_nPending;
 
@@ -673,30 +673,46 @@ int ndsTexTaken(void)
 }
 
 /* the slot of a front page (4-bit, 8-bit, or 15-bit `w` texels wide), or NULL: not converted yet or did not fit */
-const NdsTexSlot *ndsFrontTex(unsigned tpage, unsigned clut, unsigned w)
+static const NdsTexSlot *frontSlot(unsigned tpage, unsigned clut, unsigned w, unsigned half)
 {
     if (s_owner != 2) frontReset();
     const unsigned depth = (tpage >> 7) & 3;
     if (depth == 2) clut = 0;
     else w = 0;
     for (unsigned i = 0; i < s_nfs; i++)
-        if (s_fs[i].tpage == tpage && s_fs[i].clut == clut && s_fs[i].w == w)
+        if (s_fs[i].tpage == tpage && s_fs[i].clut == clut && s_fs[i].w == w && s_fs[i].half == half)
             return s_fs[i].state == FS_READY && s_fs[i].s.tex ? &s_fs[i].s : 0;
     if (s_nfs == FS_MAX) return 0;
     s_fs[s_nfs].tpage = (uint16_t)tpage, s_fs[s_nfs].clut = (uint16_t)clut, s_fs[s_nfs].w = (uint16_t)w;
     s_fs[s_nfs].state = FS_PENDING;
+    s_fs[s_nfs].half = (uint8_t)half;
     s_fs[s_nfs].s.tex = 0;
     s_nfs++, s_nPending++;
     return 0;
+}
+
+const NdsTexSlot *ndsFrontTex(unsigned tpage, unsigned clut, unsigned w) { return frontSlot(tpage, clut, w, 0); }
+/* a menu model's page (user, 2026-12-20: the models' textures are far more than the screen shows): half size each way, a quarter of the memory */
+const NdsTexSlot *ndsFrontTexModel(unsigned tpage, unsigned clut) { return frontSlot(tpage, clut, 0, ((tpage >> 7) & 3) < 2); }
+
+void ndsFrontStats(int out[4])
+{
+    out[0] = (int)s_nfs, out[1] = out[2] = 0, out[3] = (int)s_nPending;
+    for (unsigned i = 0; i < s_nfs; i++)
+        if (s_fs[i].state == FS_READY) { if (s_fs[i].s.tex) out[1]++; else out[2]++; }
 }
 
 static void frontConvert(unsigned i)
 {
     const unsigned tpage = s_fs[i].tpage, depth = (tpage >> 7) & 3;
     s_w15 = s_fs[i].w ? s_fs[i].w : 256;
+    if (s_fs[i].half && depth < 2 && s_pageOff[(tpage & 31) | (depth << 5)] == -2) s_shrink[(tpage & 31) | (depth << 5)] = 1;
     if (s_fs[i].state == FS_DIRTY) { /* copy again where it lives */
         const unsigned key = (tpage & 31) | (depth << 5);
-        if (s_pageOff[key] >= 0) fillPage(tpage, s_pageOff[key], depth == 2 ? s_w15 : depth ? 128 : 64);
+        if (s_pageOff[key] >= 0) {
+            if (depth < 2 && s_shrink[key]) fillPageHalf(tpage, s_pageOff[key], depth);
+            else fillPage(tpage, s_pageOff[key], depth == 2 ? s_w15 : depth ? 128 : 64);
+        }
         if (depth < 2 && s_palOff[s_fs[i].clut] < 0xFFFE) fillPal(s_fs[i].clut, depth, (uint32_t)s_palOff[s_fs[i].clut] * 16);
     }
     makeSlot(tpage, s_fs[i].clut, &s_fs[i].s);

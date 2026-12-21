@@ -41,7 +41,7 @@ static uint32_t s_lastTex, s_lastPal;
 
 static inline void bind(const NdsTexSlot *t)
 {
-    if (t->tex != s_lastTex) { GFX_TEX_FORMAT = t->tex; s_lastTex = t->tex; }
+    if (t->tex != s_lastTex) { GFX_TEX_FORMAT = t->tex & ~(3u << 30); s_lastTex = t->tex; }
     if (t->pal != s_lastPal) { GFX_PAL_FORMAT = t->pal; s_lastPal = t->pal; }
 }
 
@@ -139,6 +139,7 @@ static void drawLogo(void)
 
 /* ---- the menu scene's models (render/front.cpp drawModel, with the GTE's arithmetic in C) ---- */
 extern int g_sinTable[5120];
+extern int g_ndsWide; /* world_nds.c */
 #define MAXV 512 /* SR_FRONT_3D_VERTS */
 #define MAXFACES 1200
 static int16_t s_mx[MAXV], s_my[MAXV];
@@ -170,6 +171,7 @@ static void transformModel(const struct SrFrontModel *m)
         if (q > 0x1FFFF) q = 0x1FFFF;
         const int32_t ix = cx > 32767 ? 32767 : cx < -32768 ? -32768 : cx, iy = cy > 32767 ? 32767 : cy < -32768 ? -32768 : cy;
         int32_t sx = (int32_t)(((int64_t)m->ofx + (int64_t)ix * q) >> 16), sy = (int32_t)(((int64_t)m->ofy + (int64_t)iy * q) >> 16);
+        if (g_ndsWide) sx = 160 + (sx - 160) * 5 / 6; /* the 16:10 squash: the display stretches it back */
         s_mx[i] = (int16_t)(sx > 1023 ? 1023 : sx < -1024 ? -1024 : sx);
         s_my[i] = (int16_t)(sy > 1023 ? 1023 : sy < -1024 ? -1024 : sy);
         int c[3];
@@ -198,7 +200,8 @@ static const NdsTexSlot *modelTex(unsigned tpage, unsigned clut, unsigned w)
     const unsigned key = tpage & 0x19F;
     for (int i = 0; i < 8; i++)
         if (c[i].s && c[i].tp == key && c[i].cl == clut) return c[i].s;
-    const NdsTexSlot *s = ndsFrontTex(key, clut, w);
+    const NdsTexSlot *s = ndsFrontTexModel(key, clut);
+    (void)w;
     if (s) c[next & 7].tp = (uint16_t)key, c[next & 7].cl = (uint16_t)clut, c[next & 7].s = s, next++;
     return s;
     #undef c
@@ -282,13 +285,14 @@ static void drawModelFace(const struct MFace *mf)
     const NdsTexSlot *ts = modelTex((t[1] >> 16) & 0xFFFF, t[0] >> 16, 0);
     if (!ts || !ts->tex) return;
     const unsigned uv[4] = {t[0] & 0xFFFF, t[1] & 0xFFFF, t[2] & 0xFFFF, t[2] >> 16};
+    const unsigned sh = (ts->tex >> 30) & 1; /* a half-size page: the coordinates halve */
     const int z = -100 - (s_seq++ * s_step);
     polyFormat(SR_FB_OPAQUE);
     bind(ts);
     GFX_BEGIN = quad ? 1 : 0;
     for (int k = 0; k < nc; k++) {
         GFX_COLOR = gx15(mf->rgb[k]);
-        GFX_TEX_COORD = (uint32_t)(((uv[k] & 0xFF) * 16 + 8) & 0xFFFF) | ((uint32_t)(((uv[k] >> 8) & 0xFF) * 16 + 8) << 16);
+        GFX_TEX_COORD = (uint32_t)((((uv[k] & 0xFF) * 16 + 8) >> sh) & 0xFFFF) | ((uint32_t)((((uv[k] >> 8) & 0xFF) * 16 + 8) >> sh) << 16);
         GFX_VERTEX16 = ((uint32_t)(uint16_t)fy(mf->y[k]) << 16) | (uint16_t)fx(mf->x[k]);
         GFX_VERTEX16 = (uint16_t)z;
     }
