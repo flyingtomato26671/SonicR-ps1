@@ -128,10 +128,6 @@ void platform_frame(uint32_t frameStartMs)
     ndsMusicPump();
     ndsFrontDraw();
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
-#ifndef NDS_ANY_WEATHER
-    /* the test builds race in clear weather by day (rain and snow change the sky and the course pages) */
-    { extern int g_weatherType, g_timeOfDay; g_weatherType = 0; g_timeOfDay = 1; }
-#endif
     ++s_frames;
     {   /* frames a second and the time the frame's work took (before the wait for the 33 ms step): worst of the second */
         const int work = (int)(platform_get_time_ms() - frameStartMs);

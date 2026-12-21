@@ -6,10 +6,14 @@
  * race HUD is drawn (world_nds.c). Textures: tex_nds.c converts the pages the list names (ndsFrontTex / ndsFrontCommit).
  * Blends: the DS has no additive blend, so half and half is alpha 16/31, B + F is alpha 24 (a lighter overlay), B + F/4 is
  * alpha 8 — the nearest of its modes, simplified and not removed (plan D17).
- * Not drawn yet: the menu scene's 3D models, the podium racers and the title's env-mapped "R" (front.c records them).
+ * The menu scene's 3D models (front.c's SrFrontModel: the title's and the options' scenes) are transformed here with the
+ * PlayStation GTE's arithmetic, culled and lit as render/front.cpp does, and drawn as Gouraud textured quads between the
+ * list's primitives by depth. Not drawn yet: the podium racers (character select, results). Never drawn: the title's env-mapped
+ * "R" and the results' trophy (user, 2026-12-20: the title without reflections).
  */
 #include <nds.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "nds_gx.h"
@@ -30,6 +34,7 @@ static inline uint32_t gx15(uint32_t bgr)
 
 static const uint8_t kAlpha[4] = {31, 16, 24, 8}; /* SR_FB_OPAQUE, HALF, ADD, QUARTER */
 static int s_seq;                                  /* primitives drawn this frame: the depth step */
+static int s_step = 12;                            /* depth units a primitive is nearer than the one before (fewer when models add faces) */
 static int s_trans;                                /* alternates the polygon id of translucent quads */
 
 static uint32_t s_lastTex, s_lastPal;
@@ -62,7 +67,7 @@ static const NdsTexSlot *primTex(const struct SrFrontPrim *p)
 static void drawPrim(const struct SrFrontPrim *p)
 {
     const unsigned kind = (p->colour >> 24) & 3, blend = (p->colour >> 26) & 3;
-    const int z = -1000 - (s_seq++ * 12);
+    const int z = -100 - (s_seq++ * s_step);
     int x[4], y[4], u[4], v[4];
     if (kind == SR_FP_FLAT) {
         polyFormat(blend);
@@ -116,7 +121,7 @@ static void drawLogo(void)
     const struct SrFrontLogo *o = &g_srFrontLogo;
     const NdsTexSlot *ts = logoTex();
     if (!ts) return;
-    const int z = -1000 - (s_seq++ * 12);
+    const int z = -100 - (s_seq++ * s_step);
     static const unsigned ord[4] = {0, 1, 3, 2};
     polyFormat(SR_FB_OPAQUE);
     bind(ts);
@@ -131,6 +136,162 @@ static void drawLogo(void)
     GFX_END = 0;
 }
 
+
+/* ---- the menu scene's models (render/front.cpp drawModel, with the GTE's arithmetic in C) ---- */
+extern int g_sinTable[5120];
+#define MAXV 512 /* SR_FRONT_3D_VERTS */
+#define MAXFACES 1200
+static int16_t s_mx[MAXV], s_my[MAXV];
+static int32_t s_mz[MAXV];
+static uint32_t s_mrgb[MAXV];
+struct MFace { uint16_t z; uint8_t quad; int16_t x[4], y[4]; uint32_t rgb[4]; const uint32_t *t; }; /* a face with its corners already projected and lit */
+static struct MFace s_mf[MAXFACES];
+static unsigned s_nmf;
+static unsigned s_modelsDrawn;
+
+static inline uint32_t chan8(int b) { return (uint32_t)(b < 0 ? 0 : b > 255 ? 255 : b); }
+
+/* RTPT over a model's vertices: the rotation r (4.12) and translation tr as the GTE takes them, the projection H / OFX / OFY (16.16) */
+static void transformModel(const struct SrFrontModel *m)
+{
+    const uint32_t *v = (const uint32_t *)m->v;
+    const int32_t r0 = m->r[0], r1 = m->r[1], r2 = m->r[2], r3 = m->r[3], r4 = m->r[4], r5 = m->r[5], r6 = m->r[6], r7 = m->r[7], r8 = m->r[8];
+    const unsigned nv = m->nv < MAXV ? m->nv : MAXV;
+    for (unsigned i = 0; i < nv; i++) {
+        const int32_t vx = (int16_t)(v[2 * i] & 0xFFFF), vy = (int16_t)(v[2 * i] >> 16), vz = (int16_t)(v[2 * i + 1] & 0xFFFF);
+        const int32_t cx = m->tr[0] + ((r0 * vx + r1 * vy + r2 * vz) >> 12);
+        const int32_t cy = m->tr[1] + ((r3 * vx + r4 * vy + r5 * vz) >> 12);
+        int32_t cz = m->tr[2] + ((r6 * vx + r7 * vy + r8 * vz) >> 12);
+        if (cz < 0) cz = 0;
+        if (cz > 0xFFFF) cz = 0xFFFF;
+        s_mz[i] = cz;
+        int32_t q = 0x1FFFF;
+        if (cz * 2 > m->h) q = (int32_t)(((int64_t)m->h << 16) / (cz ? cz : 1));
+        if (q > 0x1FFFF) q = 0x1FFFF;
+        const int32_t ix = cx > 32767 ? 32767 : cx < -32768 ? -32768 : cx, iy = cy > 32767 ? 32767 : cy < -32768 ? -32768 : cy;
+        int32_t sx = (int32_t)(((int64_t)m->ofx + (int64_t)ix * q) >> 16), sy = (int32_t)(((int64_t)m->ofy + (int64_t)iy * q) >> 16);
+        s_mx[i] = (int16_t)(sx > 1023 ? 1023 : sx < -1024 ? -1024 : sx);
+        s_my[i] = (int16_t)(sy > 1023 ? 1023 : sy < -1024 ? -1024 : sy);
+        int c[3];
+        if (m->emerald) {
+            const int p[3] = {vx, vy, vz};
+            for (int k = 0; k < 3; k++) c[k] = (g_sinTable[(p[k] + m->em[k]) & 0xFFF] * 0x40 + 0x100020) >> 13;
+        } else {
+            const uint32_t w = v[2 * i + 1] >> 16;
+            for (int k = 0; k < 3; k++) {
+                const int b = (int)(w >> (5 * k) & 31);
+                int lit = (b << 3 | b >> 2) + m->em[k];
+                lit = lit > 255 ? 255 : lit;
+                c[k] = ((lit << 13) + m->tint[k]) >> 13;
+            }
+        }
+        s_mrgb[i] = chan8(c[0]) | chan8(c[1]) << 8 | chan8(c[2]) << 16;
+    }
+}
+
+static const NdsTexSlot *modelTex(unsigned tpage, unsigned clut, unsigned w)
+{
+    static struct { uint16_t tp, cl; const NdsTexSlot *s; } c[8];
+    static unsigned next;
+    const unsigned key = tpage & 0x19F;
+    for (int i = 0; i < 8; i++)
+        if (c[i].s && c[i].tp == key && c[i].cl == clut) return c[i].s;
+    const NdsTexSlot *s = ndsFrontTex(key, clut, w);
+    if (s) c[next & 7].tp = (uint16_t)key, c[next & 7].cl = (uint16_t)clut, c[next & 7].s = s, next++;
+    return s;
+}
+
+/* every face's page, so that the commit converts them before the frame draws; the faces that survive the culling go in s_mf by depth */
+static void requestModelPages(void)
+{
+    const int nm = g_srFrontModelCount;
+    for (int i = 0; i < nm; i++) {
+        const struct SrFrontModel *m = &g_srFrontModels[i];
+        const uint8_t *f = (const uint8_t *)m->f;
+        const uint32_t *tr = (const uint32_t *)m->t;
+        if (!f || !tr) continue;
+        for (unsigned fi = 0; fi < m->nf; fi++, f += 8) {
+            const uint32_t *t = tr + 3u * (f[4] | (uint32_t)f[5] << 8);
+            (void)modelTex((t[1] >> 16) & 0xFFFF, t[0] >> 16, 0);
+        }
+    }
+}
+
+static int cmpFace(const void *a, const void *b)
+{
+    const struct MFace *x = a, *y = b;
+    return (int)y->z - (int)x->z; /* far (large) first */
+}
+
+/* the faces of every model that pass the game's own tests: behind the eye or past the far clip, back faces, off the screen */
+static void collectModelFaces(void)
+{
+    s_nmf = 0;
+    const int nm = g_srFrontModelCount;
+    for (int i = 0; i < nm; i++) {
+        const struct SrFrontModel *m = &g_srFrontModels[i];
+        if (!m->v || !m->f || !m->t || m->nv > MAXV) continue;
+        transformModel(m);
+        const uint8_t *f = (const uint8_t *)m->f;
+        for (unsigned fi = 0; fi < m->nf && s_nmf < MAXFACES; fi++, f += 8) {
+            const unsigned hi = f[7], flags = f[6];
+            unsigned ix[4];
+            for (int k = 0; k < 4; k++) ix[k] = f[k] | ((hi >> k) & 1) << 8;
+            const int quad = (flags & 0x80) != 0, nc = quad ? 4 : 3;
+            int bad = 0;
+            int32_t sum = 0;
+            for (int k = 0; k < nc; k++) {
+                if (ix[k] >= m->nv) { bad = 1; break; }
+                const int32_t zz = s_mz[ix[k]];
+                if (zz < 16 || zz > m->far) { bad = 1; break; }
+                sum += zz;
+            }
+            if (bad) continue;
+            if (!(flags & 4)) {
+                const int32_t cr = (s_my[ix[0]] - s_my[ix[1]]) * (s_mx[ix[2]] - s_mx[ix[1]]) - (s_mx[ix[0]] - s_mx[ix[1]]) * (s_my[ix[2]] - s_my[ix[1]]);
+                if (cr < 0) {
+                    if (!quad || !(flags & 2)) continue;
+                    const int32_t c2 = (s_my[ix[0]] - s_my[ix[2]]) * (s_mx[ix[3]] - s_mx[ix[2]]) - (s_mx[ix[0]] - s_mx[ix[2]]) * (s_my[ix[3]] - s_my[ix[2]]);
+                    if (c2 < 0) continue;
+                }
+            }
+            int x0 = s_mx[ix[0]], x1 = x0, y0 = s_my[ix[0]], y1 = y0;
+            for (int k = 1; k < nc; k++) {
+                const int px = s_mx[ix[k]], py = s_my[ix[k]];
+                x0 = px < x0 ? px : x0, x1 = px > x1 ? px : x1, y0 = py < y0 ? py : y0, y1 = py > y1 ? py : y1;
+            }
+            if (x1 < 0 || y1 < 0 || x0 > 319 || y0 > 239) continue;
+            struct MFace *o = &s_mf[s_nmf++];
+            o->z = (uint16_t)((sum / nc) >> 1), o->quad = (uint8_t)quad;
+            for (int k = 0; k < nc; k++) o->x[k] = s_mx[ix[k]], o->y[k] = s_my[ix[k]], o->rgb[k] = s_mrgb[ix[k]];
+            o->t = (const uint32_t *)m->t + 3u * (f[4] | (uint32_t)f[5] << 8);
+        }
+    }
+    (void)cmpFace;
+}
+
+/* one collected face */
+static void drawModelFace(const struct MFace *mf)
+{
+    const int quad = mf->quad, nc = quad ? 4 : 3;
+    const uint32_t *t = mf->t;
+    const NdsTexSlot *ts = modelTex((t[1] >> 16) & 0xFFFF, t[0] >> 16, 0);
+    if (!ts || !ts->tex) return;
+    const unsigned uv[4] = {t[0] & 0xFFFF, t[1] & 0xFFFF, t[2] & 0xFFFF, t[2] >> 16};
+    const int z = -100 - (s_seq++ * s_step);
+    polyFormat(SR_FB_OPAQUE);
+    bind(ts);
+    GFX_BEGIN = quad ? 1 : 0;
+    for (int k = 0; k < nc; k++) {
+        GFX_COLOR = gx15(mf->rgb[k]);
+        GFX_TEX_COORD = (uint32_t)(((uv[k] & 0xFF) * 16 + 8) & 0xFFFF) | ((uint32_t)(((uv[k] >> 8) & 0xFF) * 16 + 8) << 16);
+        GFX_VERTEX16 = ((uint32_t)(uint16_t)fy(mf->y[k]) << 16) | (uint16_t)fx(mf->x[k]);
+        GFX_VERTEX16 = (uint16_t)z;
+    }
+    GFX_END = 0;
+    s_modelsDrawn++;
+}
+
 void ndsFrontDraw(void)
 {
     if (!g_srFront || !g_srFrontOrder || !g_srFrontZ) return;
@@ -142,7 +303,18 @@ void ndsFrontDraw(void)
         if (((p->colour >> 24) & 3) != SR_FP_FLAT) (void)primTex(p);
     }
     if (g_srFrontLogo.active) (void)logoTex();
+    const int models = g_srFrontModels && g_srFrontModelCount > 0;
+    if (models) requestModelPages();
     ndsFrontCommit();
+    if (models) collectModelFaces(); else s_nmf = 0;
+    if (s_nmf > 1) qsort(s_mf, s_nmf, sizeof s_mf[0], cmpFace);
+    {   /* the depth step: the sequence is every primitive and face, inside the range the geometry engine keeps (-100 .. -4000) */
+        const int items = n + (int)s_nmf + 1;
+        s_step = items <= 316 ? 12 : 3800 / items;
+        if (s_step < 1) s_step = 1;
+    }
+    s_modelsDrawn = 0;
+    unsigned mi = 0;
 
     glClearColor(0, 0, 0, 31);
     MATRIX_CONTROL = GL_PROJECTION;
@@ -155,9 +327,11 @@ void ndsFrontDraw(void)
     int logo = g_srFrontLogo.active;
     for (int i = 0; i < n; i++) {
         const int idx = g_srFrontOrder[i];
+        while (mi < s_nmf && s_mf[mi].z > g_srFrontZ[idx]) drawModelFace(&s_mf[mi++]); /* the faces farther than this primitive */
         if (logo && g_srFrontZ[idx] <= g_srFrontLogo.bucket) drawLogo(), logo = 0;
         drawPrim(&g_srFront[idx]);
     }
+    while (mi < s_nmf) drawModelFace(&s_mf[mi++]);
     if (logo) drawLogo();
     glFlush(1); /* translucent polygons in submission order; swap at the next vertical blank */
 }

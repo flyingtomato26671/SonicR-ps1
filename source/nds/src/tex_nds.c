@@ -614,7 +614,7 @@ const NdsTexSlot *ndsLodSlots(void) { return s_lodTex; }
  * empty frame in and waits it out before the banks are written (a page's first frame costs two). An upload to a
  * page or CLUT that a slot uses (a tint) marks the slot to be copied again, in place.
  * --------------------------------------------------------------------------------------------------------------- */
-#define FS_MAX 64
+#define FS_MAX 128
 enum { FS_FREE, FS_PENDING, FS_READY, FS_DIRTY };
 static struct { uint16_t tpage, clut, w; uint8_t state; NdsTexSlot s; } s_fs[FS_MAX];
 static unsigned s_nfs;

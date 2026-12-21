@@ -205,10 +205,6 @@ const uint8_t *sr_courseLoad(int course)
 {
     char path[16];
     uint32_t room = 0;
-#if defined(SONICR_NDS) && !defined(NDS_ANY_WEATHER)
-    g_weatherType = WEATHER_CLEAR; /* DS test builds: clear weather by day, whatever the menus chose */
-    g_timeOfDay = TOD_DAY;
-#endif
     sr_frontRaceLoad(); /* P11: the race's pages follow (game/front.c) */
     uint8_t *arena = sr_consoleCourseArena(&room);
     s_pack = NULL;
