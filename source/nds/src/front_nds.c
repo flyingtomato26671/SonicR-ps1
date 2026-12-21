@@ -348,8 +348,8 @@ void ndsFrontDraw(void)
     }
     const int models = g_srFrontModels && g_srFrontModelCount > 0;
     const int podium = g_srFrontPodium && g_srFrontPodiumCount > 0;
+    if (podium) requestRacerPages(); /* before the models: the podium racer is what the screen is for, and the first asked get the memory */
     if (models) requestModelPages();
-    if (podium) requestRacerPages();
     ndsFrontCommit();
     if (models || podium) collectModelFaces(); else s_nmf = 0;
     if (s_nmf > 1) qsort(s_mf, s_nmf, sizeof s_mf[0], cmpFace);

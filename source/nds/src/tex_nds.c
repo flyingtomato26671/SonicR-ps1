@@ -752,6 +752,20 @@ int ndsFrontCommit(void)
         }
         s_nfs = n;
     }
+    {   /* a page that still got no memory (the racers' whole pages on the podium screen): once more at half size each way, a quarter of it */
+        int again = 0;
+        for (unsigned i = 0; i < s_nfs; i++) {
+            const unsigned depth = (s_fs[i].tpage >> 7) & 3;
+            if (s_fs[i].state != FS_READY || s_fs[i].s.tex || depth >= 2) continue;
+            const unsigned key = (s_fs[i].tpage & 31) | (depth << 5);
+            if (s_shrink[key]) continue;
+            s_shrink[key] = 1, s_pageOff[key] = -2, s_fs[i].half = 1, s_fs[i].state = FS_PENDING, again = 1;
+        }
+        if (again) {
+            for (unsigned i = 0; i < s_nfs; i++)
+                if (s_fs[i].state == FS_PENDING) frontConvert(i);
+        }
+    }
     s_nPending = 0;
     g_ndsGx.texKb = (int)(s_texTop >> 10);
     vramSetBankA(VRAM_A_TEXTURE);
