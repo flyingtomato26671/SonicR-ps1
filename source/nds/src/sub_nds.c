@@ -77,7 +77,7 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
         if (q[i].group == 1) g_ndsMapDbg[1]++, g_ndsMapDbg[2] = (q[i].w << 8) | q[i].h;
         if (q[i].group != 1 || q[i].w != MAP_W || q[i].h != MAP_H) continue;
         g_ndsMapDbg[0]++;
-        if (ndsSub2dPlace(&q[i], MAP_X, MAP_Y)) g_ndsMapDbg[5]++;
+        if (ndsSub2dPlace(&q[i], MAP_X, MAP_Y, q[i].w, q[i].h)) g_ndsMapDbg[5]++;
         else g_ndsMapDbg[6]++;
         mapX0 = q[i].x0, mapY0 = q[i].y0, haveMap = 1;
     }
@@ -85,11 +85,14 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
         for (int i = 0; i < n; i++) { /* the dots: centred where the game put them (at the picture's size) */
             if (q[i].group != 2) continue;
             const int cx = MAP_X + (q[i].x0 + q[i].x1) / 2 - mapX0, cy = MAP_Y + (q[i].y0 + q[i].y1) / 2 - mapY0;
-            (void)ndsSub2dPlace(&q[i], cx - q[i].w / 2, cy - q[i].h / 2);
+            int dw = q[i].x1 - q[i].x0, dh = q[i].y1 - q[i].y0; /* the size the game drew it at */
+            if (dw < 1) dw = q[i].w;
+            if (dh < 1) dh = q[i].h;
+            (void)ndsSub2dPlace(&q[i], cx - dw / 2, cy - dh / 2, dw, dh);
         }
     for (int i = 0; i < n; i++) { /* the ladder: the console's pixels */
         if (q[i].group != 3) continue;
-        (void)ndsSub2dPlace(&q[i], q[i].x0, q[i].y0);
+        (void)ndsSub2dPlace(&q[i], q[i].x0, q[i].y0, q[i].w, q[i].h);
     }
     ndsSub2dEnd();
     s_drawn = 1;

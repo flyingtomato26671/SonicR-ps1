@@ -320,11 +320,11 @@ void ndsFrontDraw(void)
          * palette of the old screen is dropped on the frames it is closed when something was uploaded since, and once on the first frame it opens */
         static int s_closedPrev;
         static unsigned s_revSeen;
-        int iris = 0, hole = 0;
+        int iris = 0, hole = 0, nblack = 0;
         for (int i = 0; i < n; i++) {
             const struct SrFrontPrim *p = &g_srFront[g_srFrontOrder[i]];
             if (((p->colour >> 24) & 3) != SR_FP_FLAT || (p->colour & 0xFFFFFFu) != 0 || g_srFrontZ[g_srFrontOrder[i]] != 0) continue;
-            iris = 1;
+            nblack++;
             int near = 1 << 20; /* the corner nearest the screen's centre: the hole's radius at this segment */
             for (int k = 0; k < 4; k++) {
                 const int dx = p->x[k] - 160, dy = p->y[k] - 120, d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
@@ -332,6 +332,7 @@ void ndsFrontDraw(void)
             }
             if (near > hole) hole = near;
         }
+        iris = nblack >= 24; /* the ring is 32 segments; a lone black quad (select-mode screen) is not it */
         const int closed = iris && hole <= 6; /* a few pixels (the ring's inner corners, taxicab distance) */
         if ((closed || (s_closedPrev && !closed)) && g_ndsVramRev != s_revSeen) {
             ndsFrontReset(); /* from nothing: only what the new screen asks for gets memory */

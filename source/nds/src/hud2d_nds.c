@@ -48,7 +48,7 @@ struct Ent {
     uint16_t tpage, clut;
     uint32_t colour;
     uint8_t u, v;
-    uint16_t w, h;
+    uint16_t w, h, dw, dh; /* source texels; size drawn (nearest texel when they differ) */
     uint8_t n;        /* pieces; 0: not drawn (bad: never; empty: read again at retryAt) */
     uint8_t bad, empty, tries;
     unsigned retryAt;
@@ -165,13 +165,13 @@ static uint32_t tint15(uint32_t c15, uint32_t colour)
 }
 
 /* the cached rectangle (read, converted and uploaded on its first use), or NULL when it is not sprites (yet) */
-static struct Ent *entry(struct Spr *S, const struct SrHudQuad *o, uint32_t colour)
+static struct Ent *entry(struct Spr *S, const struct SrHudQuad *o, uint32_t colour, int dw, int dh)
 {
     struct Ent *e = 0;
     for (unsigned i = 0; i < S->nEnt; i++) {
         struct Ent *c = &S->ent[i];
         if (c->tpage == o->tpage && c->clut == o->clut && c->colour == colour && c->u == o->u && c->v == o->v && c->w == o->w &&
-            c->h == o->h) {
+            c->h == o->h && c->dw == dw && c->dh == dh) {
             e = c;
             break;
         }
@@ -185,12 +185,12 @@ static struct Ent *entry(struct Spr *S, const struct SrHudQuad *o, uint32_t colo
         e = &S->ent[S->nEnt];
         memset(e, 0, sizeof *e);
         e->tpage = o->tpage, e->clut = o->clut, e->colour = colour, e->u = (uint8_t)o->u, e->v = (uint8_t)o->v;
-        e->w = o->w, e->h = o->h;
+        e->w = o->w, e->h = o->h, e->dw = (uint16_t)dw, e->dh = (uint16_t)dh;
         S->nEnt++;
-        if (o->w > MAX_W || o->h > MAX_H || !o->w || !o->h) { e->bad = 1; return 0; }
+        if (o->w > MAX_W || o->h > MAX_H || !o->w || !o->h || dw < 1 || dh < 1 || dw > MAX_W || dh > MAX_H) { e->bad = 1; return 0; }
     }
     struct Piece pc[MAX_PIECES];
-    const int n = split(o->w, o->h, pc);
+    const int n = split(dw, dh, pc);
     unsigned total = 0;
     for (int i = 0; i < n; i++) total += (unsigned)pc[i].pw * pc[i].ph;
     if (!n) { e->bad = 1; return 0; }
@@ -199,9 +199,9 @@ static struct Ent *entry(struct Spr *S, const struct SrHudQuad *o, uint32_t colo
     for (int i = 0; i < n; i++) {
         const int pw = pc[i].pw, ph = pc[i].ph, tpr = pw >> 3;
         memset(s_buf, 0, (size_t)pw * ph);
-        for (int ly = 0; ly < ph && pc[i].y + ly < o->h; ly++)
-            for (int lx = 0; lx < pw && pc[i].x + lx < o->w; lx++) {
-                const uint32_t t = ndsTexel(o->tpage, o->clut, o->u + pc[i].x + lx, o->v + pc[i].y + ly);
+        for (int ly = 0; ly < ph && pc[i].y + ly < dh; ly++)
+            for (int lx = 0; lx < pw && pc[i].x + lx < dw; lx++) {
+                const uint32_t t = ndsTexel(o->tpage, o->clut, o->u + (pc[i].x + lx) * o->w / dw, o->v + (pc[i].y + ly) * o->h / dh);
                 if (!(t & 0x80000000u)) continue;
                 s_buf[((ly >> 3) * tpr + (lx >> 3)) * 64 + (ly & 7) * 8 + (lx & 7)] =
                     (uint8_t)palIndex(S, tint15(t & 0x7FFFu, colour)), lit++;
@@ -233,10 +233,10 @@ static void sprBegin(struct Spr *S)
 }
 
 /* the quad's pictures as sprites with their top left at (x, y): 1 when done, 0 when it does not fit or is not readable (yet) */
-static int sprPlace(struct Spr *S, const struct SrHudQuad *o, uint32_t colour, int x, int y, int sw, int sh)
+static int sprPlace(struct Spr *S, const struct SrHudQuad *o, uint32_t colour, int x, int y, int sw, int sh, int dw, int dh)
 {
     if (!S->on || !S->inFrame) return 0;
-    struct Ent *e = entry(S, o, colour);
+    struct Ent *e = entry(S, o, colour, dw, dh);
     if (!e || S->nUsed + e->n > N_OAM) return 0;
     for (int i = 0; i < e->n; i++) {
         const struct Piece *p = &e->p[i];
@@ -310,7 +310,7 @@ int ndsHud2dQuad(const struct SrHudQuad *o)
      * screen (or centred) */
     const int cxm = (o->x0 + o->x1) >> 1, cym = (o->y0 + o->y1) >> 1;
     const int ax = cxm < 107 ? 0 : cxm > 213 ? -64 : -32, ay = cym < 80 ? 0 : cym > 160 ? -48 : -24;
-    if (!sprPlace(&s_top, o, o->colour, o->x0 + ax, o->y0 + ay, 256, 192)) { g_ndsHud2dFallback++; return 0; }
+    if (!sprPlace(&s_top, o, o->colour, o->x0 + ax, o->y0 + ay, 256, 192, o->w, o->h)) { g_ndsHud2dFallback++; return 0; }
     g_ndsHud2dQuads++;
     return 1;
 }
@@ -334,7 +334,7 @@ void ndsSub2dInit(void)
 void ndsSub2dBegin(void) { sprBegin(&s_bot); }
 
 /* a picture as sprites at (x, y) (the game's tint is not used on this screen) */
-int ndsSub2dPlace(const struct SrHudQuad *o, int x, int y) { return sprPlace(&s_bot, o, 0x808080u, x, y, 256, 192); }
+int ndsSub2dPlace(const struct SrHudQuad *o, int x, int y, int dw, int dh) { return sprPlace(&s_bot, o, 0x808080u, x, y, 256, 192, dw, dh); }
 
 void ndsSub2dEnd(void) { sprEnd(&s_bot); }
 
