@@ -654,8 +654,21 @@ static void frontInvalidate(int x, int y, int w, int h)
     }
 }
 
+/* Every converted front page and palette is copied again from the shadow, with the 3D engine idle (user, 2026-12-20: textures
+ * that sometimes did not load; the menus' transition circle is the moment to load everything the next screen names). Slots
+ * that did not get memory are tried again. */
+static int s_forceFresh;
+void ndsFrontRefreshAll(void)
+{
+    if (s_owner != 2) return;
+    for (unsigned i = 0; i < s_nfs; i++)
+        if (s_fs[i].state == FS_READY) { s_fs[i].state = FS_DIRTY; s_nPending++; }
+    s_forceFresh = 1;
+}
+
 int ndsTexTaken(void)
 {
+    return s_owner == 2;
     return s_owner == 2;
 }
 
@@ -696,6 +709,7 @@ int ndsFrontCommit(void)
     if (s_owner != 2 || !s_nPending) return 0;
     int fresh = 0;
     for (unsigned i = 0; i < s_nfs; i++) fresh |= s_fs[i].state == FS_PENDING;
+    fresh |= s_forceFresh, s_forceFresh = 0;
     if (fresh) { /* a new page: nothing may be reading texture memory (an empty frame, then two vertical blanks) */
         glFlush(0);
         swiWaitForVBlank();

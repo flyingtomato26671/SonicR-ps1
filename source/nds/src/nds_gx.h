@@ -86,6 +86,7 @@ extern unsigned g_ndsRacerRev;                                      /* uploads t
 int ndsRacerDirty(void);                                            /* the race's characters were read after the bind */
 void ndsRacerRefresh(void);                                         /* copy their pages and CLUTs again (the engine must be idle) */
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
+void ndsFrontRefreshAll(void);                                      /* copy every converted front page again (a menu transition) */
 void ndsFrontDraw(void);                                            /* one menu frame (does nothing when the front end is not up) */
 
 /* what the racer drawing did for each racer this frame (statistics page 4) */

@@ -189,16 +189,20 @@ static void transformModel(const struct SrFrontModel *m)
     }
 }
 
+static struct { uint16_t tp, cl; const NdsTexSlot *s; } s_mtc[8]; /* the slots the last faces used; emptied each frame (a relayout moves them) */
+static unsigned s_mtNext;
 static const NdsTexSlot *modelTex(unsigned tpage, unsigned clut, unsigned w)
 {
-    static struct { uint16_t tp, cl; const NdsTexSlot *s; } c[8];
-    static unsigned next;
+    #define c s_mtc
+    #define next s_mtNext
     const unsigned key = tpage & 0x19F;
     for (int i = 0; i < 8; i++)
         if (c[i].s && c[i].tp == key && c[i].cl == clut) return c[i].s;
     const NdsTexSlot *s = ndsFrontTex(key, clut, w);
     if (s) c[next & 7].tp = (uint16_t)key, c[next & 7].cl = (uint16_t)clut, c[next & 7].s = s, next++;
     return s;
+    #undef c
+    #undef next
 }
 
 /* every face's page, so that the commit converts them before the frame draws; the faces that survive the culling go in s_mf by depth */
@@ -303,6 +307,23 @@ void ndsFrontDraw(void)
         if (((p->colour >> 24) & 3) != SR_FP_FLAT) (void)primTex(p);
     }
     if (g_srFrontLogo.active) (void)logoTex();
+    memset(s_mtc, 0, sizeof s_mtc);
+    {   /* the transition circle (RenderFadeOverlay: black flat primitives at depth 0): a screen's pages are loaded in it, so every
+         * converted page is copied again while it runs (when something was uploaded, at most every 4th frame) and once when it ends */
+        static int s_irisPrev, s_since = 99;
+        static unsigned s_revSeen;
+        int iris = 0;
+        for (int i = 0; i < n && !iris; i++) {
+            const struct SrFrontPrim *p = &g_srFront[g_srFrontOrder[i]];
+            iris = ((p->colour >> 24) & 3) == SR_FP_FLAT && (p->colour & 0xFFFFFFu) == 0 && g_srFrontZ[g_srFrontOrder[i]] == 0;
+        }
+        s_since++;
+        if ((iris || s_irisPrev) && g_ndsVramRev != s_revSeen && (s_since >= 4 || (s_irisPrev && !iris))) {
+            ndsFrontRefreshAll();
+            s_revSeen = g_ndsVramRev, s_since = 0;
+        }
+        s_irisPrev = iris;
+    }
     const int models = g_srFrontModels && g_srFrontModelCount > 0;
     if (models) requestModelPages();
     ndsFrontCommit();
