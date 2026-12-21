@@ -128,6 +128,12 @@ void ndsHud2dBegin(void);                          /* a race frame's HUD starts 
 int ndsHud2dQuad(const struct SrHudQuad *o);       /* 1: the quad is sprites; 0: draw it in 3D */
 void ndsHud2dEnd(void);
 void ndsHud2dEndFrame(void);                       /* after the frame's vertical blank wait */
-extern unsigned g_ndsHud2dSprites, g_ndsHud2dQuads, g_ndsHud2dFallback;                         /* after each frame: blanks the picture when no race drew it */
+extern unsigned g_ndsHud2dSprites, g_ndsHud2dQuads, g_ndsHud2dFallback;
+/* the bottom screen's sprites (hud2d_nds.c; sub_nds.c) */
+void ndsSub2dInit(void);
+void ndsSub2dBegin(void);
+int ndsSub2dPlace(const struct SrHudQuad *o, int x, int y);
+void ndsSub2dEnd(void);
+void ndsSub2dFlip(void);                         /* after each frame: blanks the picture when no race drew it */
 
 #endif

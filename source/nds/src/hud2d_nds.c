@@ -1,21 +1,26 @@
 /*
- * hud2d_nds.c — the race HUD of the top screen on the DS's 2D layer (user, 2026-12-20; BlocksDS tutorial 15.1 "2D over 3D").
+ * hud2d_nds.c — HUD pictures as hardware sprites, for both screens (user, 2026-12-20; BlocksDS tutorial 15.1 "2D over 3D").
  *
- * The 3D engine draws on background 0 of the main engine; the main engine's sprites (OAM, 128 of them) are over it with no
+ * Top screen (main engine): the 3D engine draws on background 0 and the sprites (OAM, 128 of them) are over it with no
  * priority work needed. The HUD's quads (game/hud.c: digits, the ring, the timer, the lap, the position, the item icons) were
- * textured polygons in the 3D engine; now each one that is 1:1 (the same size on the screen as in its page) and not bigger than
- * 200 x 150 becomes a few 8-bit sprites in banks F + G (32 KiB, OBJ memory), placed at integer pixels: no 3D polygon, no
- * texture memory, no half-pixel offset, and no rasterising cost. The texels come from the PlayStation VRAM shadow
- * (tex_nds.c ndsTexel) once per rectangle and tint (the quad's colour scales the texel, 0x808080 = as it is) and are kept in
- * a cache keyed by the quad's page / CLUT / rectangle / tint; the sprite palette (index 0 = transparent) is built the same way
- * as the bottom screen's (sub_nds.c): a colour gets an index on first use, the nearest one once the 255 are taken.
+ * textured polygons; each one that is 1:1 (the same size on the screen as in its page) and not bigger than 200 x 150 becomes a
+ * few 8-bit sprites in banks F + G (32 KiB of OBJ memory), placed at integer pixels: no 3D polygon, no texture memory, no
+ * half-pixel offset, no rasterising cost.
  *
- * What stays in 3D (hud drawing in world_nds.c): quads that are scaled or big (the pause menu's dimming plate), whatever does
- * not fit (more than 128 sprites, the cache full until the next frame), the fade iris, and the whole HUD during a fade (a
- * sprite is always over the 3D layer, the iris must cover it). A quad the sprite path takes is not drawn in 3D.
+ * Bottom screen (sub engine, sub_nds.c): the map (96 x 80), the racers' dots and the position ladder are sprites in bank I
+ * (16 KiB of OBJ memory) over the background picture (sub BG3); the CPU composes nothing any more.
  *
- * OAM and the palette are written at the end of the frame (ndsHud2dEndFrame), right after the frame's vertical blank wait, from a
- * shadow copy; nothing shows after the race (the first frame that draws no HUD hides every sprite).
+ * Both are the same engine (struct Spr): the texels come from the PlayStation VRAM shadow (tex_nds.c ndsTexel) once per
+ * rectangle with the quad's tint (0x808080 = as it is), kept in a cache keyed by page / CLUT / rectangle / tint; each screen
+ * has its own 256-colour sprite palette (index 0 = transparent) built on first use (the nearest colour once the 255 are
+ * taken). A rectangle with no opaque texel yet (its page is not in the shadow) is read again every 8th frame.
+ *
+ * What stays in 3D on the top screen: quads that are scaled or big (the pause menu's dimming plate), whatever does not fit
+ * (more than 128 sprites, the cache full until the next frame), the fade iris, and the whole HUD during a fade (a sprite is
+ * always over the 3D layer, the iris must cover it). A quad the sprite path takes is not drawn in 3D.
+ *
+ * OAM and the palette are written at the end of the frame from a shadow copy; the first frame that draws no HUD hides every
+ * sprite.
  */
 #include <nds.h>
 #include <stdint.h>
@@ -24,11 +29,11 @@
 #include "game/hud.h"
 
 #define N_OAM 128
-#define GFX_BYTES 32768
 #define N_ENT 96
 #define MAX_PIECES 12
 #define MAX_W 128
 #define MAX_H 128
+#define MAX_TRIES 75 /* an empty rectangle is read again every 8th frame, this many times */
 
 struct Shape { uint8_t pw, ph, shape, size; };
 static const struct Shape kShape[12] = {
@@ -44,69 +49,82 @@ struct Ent {
     uint32_t colour;
     uint8_t u, v;
     uint16_t w, h;
-    uint8_t n;        /* pieces; 0 with `bad` set: this rectangle stays in 3D */
-    uint8_t bad;
+    uint8_t n;        /* pieces; 0: not drawn (bad: never; empty: read again at retryAt) */
+    uint8_t bad, empty, tries;
+    unsigned retryAt;
     struct Piece p[MAX_PIECES];
 };
 
-static struct Ent s_ent[N_ENT];
-static unsigned s_nEnt, s_gfxUsed;
-static int s_full;                 /* something did not fit: start the cache again at the next frame */
-static uint16_t s_pal[256];
-static uint8_t s_palIdx[32768];    /* 15-bit colour -> index + 1 (0: not given one yet) */
-static unsigned s_nPal;
-static int s_palDirty;
-static uint32_t s_oam[N_OAM * 2];  /* the shadow: 4 halfwords a sprite */
-static int s_nUsed, s_inFrame, s_shown, s_on;
+struct Spr {
+    volatile uint16_t *hwOam, *hwPal;
+    volatile uint8_t *hwGfx;
+    unsigned gfxBytes;
+    struct Ent ent[N_ENT];
+    unsigned nEnt, gfxUsed;
+    int full;                 /* something did not fit: start the cache again at the next frame */
+    uint16_t pal[256];
+    uint8_t palIdx[32768];    /* 15-bit colour -> index (0: not given one yet) */
+    unsigned nPal;
+    int palDirty;
+    uint32_t oam[N_OAM * 2];  /* the shadow: 4 halfwords a sprite */
+    int nUsed, inFrame, shown, on;
+    unsigned tick;
+};
+
+static struct Spr s_top, s_bot;
 static uint8_t s_buf[64 * 64] __attribute__((aligned(4)));
 
-unsigned g_ndsHud2dSprites, g_ndsHud2dQuads, g_ndsHud2dFallback; /* statistics page 1 */
+unsigned g_ndsHud2dSprites, g_ndsHud2dQuads, g_ndsHud2dFallback; /* statistics page 3 */
 
-static void cacheReset(void)
+static void cacheReset(struct Spr *S)
 {
-    s_nEnt = 0, s_gfxUsed = 0, s_full = 0;
-    memset(s_palIdx, 0, sizeof s_palIdx);
-    memset(s_pal, 0, sizeof s_pal);
-    s_nPal = 0;
-    s_palDirty = 1;
+    S->nEnt = 0, S->gfxUsed = 0, S->full = 0;
+    memset(S->palIdx, 0, sizeof S->palIdx);
+    memset(S->pal, 0, sizeof S->pal);
+    S->nPal = 0;
+    S->palDirty = 1;
 }
 
-void ndsHud2dInit(void)
+static void hideAll(struct Spr *S)
 {
-    vramSetBankF(VRAM_F_MAIN_SPRITE_0x06400000);
-    vramSetBankG(VRAM_G_MAIN_SPRITE_0x06404000);
-    REG_DISPCNT |= DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D_LAYOUT; /* 1D tile layout, 32-byte steps */
-    for (int i = 0; i < N_OAM; i++) s_oam[2 * i] = 0x0200u, s_oam[2 * i + 1] = 0; /* attribute 0 = 0x200: disabled */
-    {
-        volatile uint32_t *d = (volatile uint32_t *)OAM;
-        for (int i = 0; i < N_OAM * 2; i++) d[i] = s_oam[i];
-    }
-    cacheReset();
-    s_on = 1;
+    for (int i = 0; i < N_OAM; i++) S->oam[2 * i] = 0x0200u, S->oam[2 * i + 1] = 0; /* attribute 0 = 0x200: disabled */
 }
 
-/* a new course's HUD art: read the rectangles again */
-void ndsHud2dInvalidate(void) { cacheReset(); }
-
-static int palIndex(uint32_t c15)
+static void copyOam(struct Spr *S)
 {
-    if (s_palIdx[c15]) return s_palIdx[c15];
-    if (s_nPal >= 255) { /* full: the nearest colour already given */
+    volatile uint32_t *d = (volatile uint32_t *)S->hwOam;
+    for (int i = 0; i < N_OAM * 2; i++) d[i] = S->oam[i];
+}
+
+static void sprInit(struct Spr *S, volatile uint16_t *oam, volatile uint16_t *pal, volatile uint8_t *gfx, unsigned bytes)
+{
+    S->hwOam = oam, S->hwPal = pal, S->hwGfx = gfx, S->gfxBytes = bytes;
+    hideAll(S);
+    copyOam(S);
+    cacheReset(S);
+    S->nUsed = S->inFrame = S->shown = 0;
+    S->on = 1;
+}
+
+static int palIndex(struct Spr *S, uint32_t c15)
+{
+    if (S->palIdx[c15]) return S->palIdx[c15];
+    if (S->nPal >= 255) { /* full: the nearest colour already given */
         int best = 1, bd = 1 << 30;
-        for (unsigned k = 1; k <= s_nPal; k++) {
-            const int dr = (int)(c15 & 31) - (int)(s_pal[k] & 31), dg = (int)((c15 >> 5) & 31) - (int)((s_pal[k] >> 5) & 31),
-                      db = (int)((c15 >> 10) & 31) - (int)((s_pal[k] >> 10) & 31);
+        for (unsigned k = 1; k <= S->nPal; k++) {
+            const int dr = (int)(c15 & 31) - (int)(S->pal[k] & 31), dg = (int)((c15 >> 5) & 31) - (int)((S->pal[k] >> 5) & 31),
+                      db = (int)((c15 >> 10) & 31) - (int)((S->pal[k] >> 10) & 31);
             const int d = dr * dr + dg * dg + db * db;
             if (d < bd) bd = d, best = (int)k;
         }
-        s_palIdx[c15] = (uint8_t)best;
+        S->palIdx[c15] = (uint8_t)best;
         return best;
     }
-    s_nPal++;
-    s_pal[s_nPal] = (uint16_t)(c15 | 0x8000u);
-    s_palIdx[c15] = (uint8_t)s_nPal;
-    s_palDirty = 1;
-    return (int)s_nPal;
+    S->nPal++;
+    S->pal[S->nPal] = (uint16_t)(c15 | 0x8000u);
+    S->palIdx[c15] = (uint8_t)S->nPal;
+    S->palDirty = 1;
+    return (int)S->nPal;
 }
 
 /* the rectangle w x h as sprites: the shape covering most of what is left less its waste, the row's height kept for the row */
@@ -146,28 +164,38 @@ static uint32_t tint15(uint32_t c15, uint32_t colour)
     return r | g << 5 | b << 10;
 }
 
-/* the cached rectangle (read, converted and uploaded on its first use), or NULL when it stays in 3D */
-static struct Ent *entry(const struct SrHudQuad *o)
+/* the cached rectangle (read, converted and uploaded on its first use), or NULL when it is not sprites (yet) */
+static struct Ent *entry(struct Spr *S, const struct SrHudQuad *o, uint32_t colour)
 {
-    for (unsigned i = 0; i < s_nEnt; i++) {
-        struct Ent *e = &s_ent[i];
-        if (e->tpage == o->tpage && e->clut == o->clut && e->colour == o->colour && e->u == o->u && e->v == o->v &&
-            e->w == o->w && e->h == o->h)
-            return e->bad ? 0 : e;
+    struct Ent *e = 0;
+    for (unsigned i = 0; i < S->nEnt; i++) {
+        struct Ent *c = &S->ent[i];
+        if (c->tpage == o->tpage && c->clut == o->clut && c->colour == colour && c->u == o->u && c->v == o->v && c->w == o->w &&
+            c->h == o->h) {
+            e = c;
+            break;
+        }
     }
-    if (s_nEnt >= N_ENT) { s_full = 1; return 0; }
-    struct Ent *e = &s_ent[s_nEnt];
-    memset(e, 0, sizeof *e);
-    e->tpage = o->tpage, e->clut = o->clut, e->colour = o->colour, e->u = (uint8_t)o->u, e->v = (uint8_t)o->v;
-    e->w = o->w, e->h = o->h;
-    if (o->w > MAX_W || o->h > MAX_H || !o->w || !o->h) { e->bad = 1; s_nEnt++; return 0; }
+    if (e) {
+        if (e->bad) return 0;
+        if (e->n) return e;
+        if (S->tick < e->retryAt) return 0; /* empty: not read again yet */
+    } else {
+        if (S->nEnt >= N_ENT) { S->full = 1; return 0; }
+        e = &S->ent[S->nEnt];
+        memset(e, 0, sizeof *e);
+        e->tpage = o->tpage, e->clut = o->clut, e->colour = colour, e->u = (uint8_t)o->u, e->v = (uint8_t)o->v;
+        e->w = o->w, e->h = o->h;
+        S->nEnt++;
+        if (o->w > MAX_W || o->h > MAX_H || !o->w || !o->h) { e->bad = 1; return 0; }
+    }
     struct Piece pc[MAX_PIECES];
     const int n = split(o->w, o->h, pc);
     unsigned total = 0;
     for (int i = 0; i < n; i++) total += (unsigned)pc[i].pw * pc[i].ph;
-    if (!n) { e->bad = 1; s_nEnt++; return 0; }
-    if (s_gfxUsed + total > GFX_BYTES) { s_full = 1; return 0; }
-    unsigned lit = 0, off = s_gfxUsed;
+    if (!n) { e->bad = 1; return 0; }
+    if (S->gfxUsed + total > S->gfxBytes) { S->full = 1; return 0; }
+    unsigned lit = 0, off = S->gfxUsed;
     for (int i = 0; i < n; i++) {
         const int pw = pc[i].pw, ph = pc[i].ph, tpr = pw >> 3;
         memset(s_buf, 0, (size_t)pw * ph);
@@ -176,86 +204,138 @@ static struct Ent *entry(const struct SrHudQuad *o)
                 const uint32_t t = ndsTexel(o->tpage, o->clut, o->u + pc[i].x + lx, o->v + pc[i].y + ly);
                 if (!(t & 0x80000000u)) continue;
                 s_buf[((ly >> 3) * tpr + (lx >> 3)) * 64 + (ly & 7) * 8 + (lx & 7)] =
-                    (uint8_t)palIndex(tint15(t & 0x7FFFu, o->colour)), lit++;
+                    (uint8_t)palIndex(S, tint15(t & 0x7FFFu, colour)), lit++;
             }
-        volatile uint16_t *dst = (volatile uint16_t *)((uint8_t *)SPRITE_GFX + off);
+        volatile uint16_t *dst = (volatile uint16_t *)(S->hwGfx + off);
         const uint16_t *src = (const uint16_t *)s_buf;
         for (int k = 0; k < pw * ph / 2; k++) dst[k] = src[k];
         pc[i].goff = (uint16_t)off;
         off += (unsigned)pw * ph;
     }
-    s_nEnt++;
-    if (!lit) { e->bad = 1; return 0; } /* nothing opaque (the page is not in the shadow): the 3D path decides */
-    s_gfxUsed = off;
-    e->n = (uint8_t)n;
+    if (!lit) { /* nothing opaque (the page is not in the shadow yet): again in 8 frames, a few times */
+        e->empty = 1, e->retryAt = S->tick + 8;
+        if (++e->tries >= MAX_TRIES) e->bad = 1;
+        return 0;
+    }
+    S->gfxUsed = off;
+    e->empty = 0, e->n = (uint8_t)n;
     memcpy(e->p, pc, sizeof(struct Piece) * (size_t)n);
     return e;
 }
 
+static void sprBegin(struct Spr *S)
+{
+    if (!S->on) return;
+    if (S->full) cacheReset(S);
+    S->nUsed = 0;
+    S->inFrame = 1;
+    S->tick++;
+}
+
+/* the quad's pictures as sprites with their top left at (x, y): 1 when done, 0 when it does not fit or is not readable (yet) */
+static int sprPlace(struct Spr *S, const struct SrHudQuad *o, uint32_t colour, int x, int y, int sw, int sh)
+{
+    if (!S->on || !S->inFrame) return 0;
+    struct Ent *e = entry(S, o, colour);
+    if (!e || S->nUsed + e->n > N_OAM) return 0;
+    for (int i = 0; i < e->n; i++) {
+        const struct Piece *p = &e->p[i];
+        const int slot = N_OAM - 1 - S->nUsed++; /* a lower slot is in front: the quads come far to near */
+        const int px = x + p->x, py = y + p->y;
+        if (px <= -64 || px >= sw || py <= -64 || py >= sh) { /* off the screen: the slot stays disabled */
+            S->oam[2 * slot] = 0x0200u, S->oam[2 * slot + 1] = 0;
+            continue;
+        }
+        const uint32_t a0 = (uint32_t)(py & 0xFF) | (1u << 13) | ((uint32_t)p->shape << 14);
+        const uint32_t a1 = (uint32_t)(px & 0x1FF) | ((uint32_t)p->size << 14);
+        const uint32_t a2 = (uint32_t)(p->goff >> 5); /* priority 0, 256 colours: the palette bank is ignored */
+        S->oam[2 * slot] = a0 | (a1 << 16);
+        S->oam[2 * slot + 1] = a2;
+    }
+    return 1;
+}
+
+/* the quads of the frame are done: the slots nobody took stay disabled */
+static void sprEnd(struct Spr *S)
+{
+    if (!S->inFrame) return;
+    for (int i = 0; i < N_OAM - S->nUsed; i++) S->oam[2 * i] = 0x0200u, S->oam[2 * i + 1] = 0;
+}
+
+/* the frame is over: the shadow to OAM, the palette to the sprite palette; a frame that drew nothing hides what showed */
+static void sprFlip(struct Spr *S)
+{
+    if (!S->on) return;
+    if (!S->inFrame && !S->shown) return;
+    if (!S->inFrame) hideAll(S), S->shown = 0;
+    else S->shown = 1;
+    S->inFrame = 0;
+    if (S->palDirty) {
+        volatile uint16_t *pp = S->hwPal;
+        for (int i = 0; i < 256; i++) pp[i] = S->pal[i];
+        S->palDirty = 0;
+    }
+    copyOam(S);
+}
+
+/* ---- the top screen ---- */
+
+void ndsHud2dInit(void)
+{
+    vramSetBankF(VRAM_F_MAIN_SPRITE_0x06400000);
+    vramSetBankG(VRAM_G_MAIN_SPRITE_0x06404000);
+    REG_DISPCNT |= DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D_LAYOUT; /* 1D tile layout, 32-byte steps */
+    sprInit(&s_top, OAM, SPRITE_PALETTE, (volatile uint8_t *)SPRITE_GFX, 32768);
+}
+
+/* a new course's HUD art: read the rectangles again (both screens) */
+void ndsHud2dInvalidate(void)
+{
+    cacheReset(&s_top);
+    cacheReset(&s_bot);
+}
+
 void ndsHud2dBegin(void)
 {
-    if (!s_on) return;
-    if (s_full) cacheReset();
-    s_nUsed = 0;
-    s_inFrame = 1;
+    sprBegin(&s_top);
     g_ndsHud2dQuads = g_ndsHud2dFallback = 0;
 }
 
 /* 1: the quad is a set of sprites this frame; 0: the 3D path draws it */
 int ndsHud2dQuad(const struct SrHudQuad *o)
 {
-    if (!s_on || !s_inFrame) return 0;
     const int hw = o->x1 - o->x0, hh = o->y1 - o->y0;
     if (hw != (int)o->w || hh != (int)o->h || hw > 200 || hh > 150) return 0;
-    struct Ent *e = entry(o);
-    if (!e || s_nUsed + e->n > N_OAM) { g_ndsHud2dFallback++; return 0; }
     /* the 3D path's placement for a small element: one PlayStation pixel = one DS pixel, kept against the nearest edge of the
      * screen (or centred) */
     const int cxm = (o->x0 + o->x1) >> 1, cym = (o->y0 + o->y1) >> 1;
     const int ax = cxm < 107 ? 0 : cxm > 213 ? -64 : -32, ay = cym < 80 ? 0 : cym > 160 ? -48 : -24;
-    const int x = o->x0 + ax, y = o->y0 + ay;
-    for (int i = 0; i < e->n; i++) {
-        const struct Piece *p = &e->p[i];
-        const int slot = N_OAM - 1 - s_nUsed++; /* a lower slot is in front: the quads come far to near */
-        const int px = x + p->x, py = y + p->y;
-        if (px <= -64 || px >= 256 || py <= -64 || py >= 192) { /* off the screen: no sprite (the slot stays disabled) */
-            s_oam[2 * slot] = 0x0200u, s_oam[2 * slot + 1] = 0;
-            continue;
-        }
-        const uint32_t a0 = (uint32_t)(py & 0xFF) | (1u << 13) | ((uint32_t)p->shape << 14);
-        const uint32_t a1 = (uint32_t)(px & 0x1FF) | ((uint32_t)p->size << 14);
-        const uint32_t a2 = (uint32_t)(p->goff >> 5); /* priority 0, 256 colours: the palette bank is ignored */
-        s_oam[2 * slot] = a0 | (a1 << 16);
-        s_oam[2 * slot + 1] = a2;
-    }
+    if (!sprPlace(&s_top, o, o->colour, o->x0 + ax, o->y0 + ay, 256, 192)) { g_ndsHud2dFallback++; return 0; }
     g_ndsHud2dQuads++;
     return 1;
 }
 
-/* the quads of the frame are done: the slots nobody took stay disabled */
 void ndsHud2dEnd(void)
 {
-    if (!s_inFrame) return;
-    for (int i = 0; i < N_OAM - s_nUsed; i++) s_oam[2 * i] = 0x0200u, s_oam[2 * i + 1] = 0;
-    g_ndsHud2dSprites = (unsigned)s_nUsed;
+    sprEnd(&s_top);
+    g_ndsHud2dSprites = (unsigned)s_top.nUsed;
 }
 
-/* after the frame's vertical blank wait: the shadow to OAM, the palette to the sprite palette */
-void ndsHud2dEndFrame(void)
+/* after the frame's vertical blank wait */
+void ndsHud2dEndFrame(void) { sprFlip(&s_top); }
+
+/* ---- the bottom screen (sub_nds.c calls these) ---- */
+
+void ndsSub2dInit(void)
 {
-    if (!s_on) return;
-    if (!s_inFrame && !s_shown) return;
-    if (!s_inFrame) { /* the race is over: every sprite off */
-        for (int i = 0; i < N_OAM; i++) s_oam[2 * i] = 0x0200u, s_oam[2 * i + 1] = 0;
-        s_shown = 0;
-    } else
-        s_shown = 1;
-    s_inFrame = 0;
-    if (s_palDirty) {
-        volatile uint16_t *pp = SPRITE_PALETTE;
-        for (int i = 0; i < 256; i++) pp[i] = s_pal[i];
-        s_palDirty = 0;
-    }
-    volatile uint32_t *d = (volatile uint32_t *)OAM;
-    for (int i = 0; i < N_OAM * 2; i++) d[i] = s_oam[i];
+    sprInit(&s_bot, OAM_SUB, SPRITE_PALETTE_SUB, (volatile uint8_t *)SPRITE_GFX_SUB, 16384);
 }
+
+void ndsSub2dBegin(void) { sprBegin(&s_bot); }
+
+/* a picture as sprites at (x, y) (the game's tint is not used on this screen) */
+int ndsSub2dPlace(const struct SrHudQuad *o, int x, int y) { return sprPlace(&s_bot, o, 0x808080u, x, y, 256, 192); }
+
+void ndsSub2dEnd(void) { sprEnd(&s_bot); }
+
+void ndsSub2dFlip(void) { sprFlip(&s_bot); }

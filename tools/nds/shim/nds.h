@@ -114,6 +114,12 @@ extern uint16_t nds_shim_sub[8];
 #define BG_PALETTE_SUB nds_shim_pal
 #define BG_GFX_SUB nds_shim_sub
 #define BG_BMP8_256x256 0x4080
+#define BG_BMP8_128x128 0x0080
+#define DISPLAY_SPR_ACTIVE_SUB_UNUSED 0
+#define OAM_SUB nds_shim_oam
+#define SPRITE_PALETTE_SUB nds_shim_spal
+#define SPRITE_GFX_SUB nds_shim_sgfx
+enum { VRAM_I_SUB_SPRITE = 200 };
 #define BG_BMP_BASE(n) ((n) << 8)
 #define BG_PRIORITY(n) (n)
 #define REG_BG3CNT_SUB nds_shim_bg[0]
