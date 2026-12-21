@@ -101,6 +101,8 @@ void ndsRacerRefresh(void);                                         /* copy thei
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
 void ndsFrontStats(int out[4]);                                      /* front slots: total, converted, converted without memory, pending */
 const NdsTexSlot *ndsFrontTexModel(unsigned tpage, unsigned clut);     /* a model's page: laid out at half size each way */
+void ndsFrontFrame(void);                                           /* a front screen frame starts */
+void ndsFrontReset(void);                                           /* drop every front page and palette (the transition circle is closed) */
 void ndsFrontRefreshAll(void);                                      /* copy every converted front page again (a menu transition) */
 void ndsFrontDraw(void);                                            /* one menu frame (does nothing when the front end is not up) */
 

@@ -312,19 +312,12 @@ static void drawModelFace(const struct MFace *mf)
 
 void ndsFrontDraw(void)
 {
+    ndsFrontFrame();
     if (!g_srFront || !g_srFrontOrder || !g_srFrontZ) return;
     const int n = g_srFrontCount;
-
-    /* the pages this frame needs, converted before anything is drawn */
-    for (int i = 0; i < n; i++) {
-        const struct SrFrontPrim *p = &g_srFront[g_srFrontOrder[i]];
-        if (((p->colour >> 24) & 3) != SR_FP_FLAT) (void)primTex(p);
-    }
-    if (g_srFrontLogo.active) (void)logoTex();
-    memset(s_mtc, 0, sizeof s_mtc);
     {   /* the transition circle (RenderFadeOverlay: black flat primitives at depth 0, a ring whose hole shrinks to nothing): the next
-         * screen's pages are loaded while it is closed (user, 2026-12-20: load when the circle is completely closed), so every converted
-         * page is copied again on the frames it is closed when something was uploaded since, and once on the first frame it opens */
+         * screen's pages are loaded while it is closed (user, 2026-12-20: load when the circle is completely closed), so every page and
+         * palette of the old screen is dropped on the frames it is closed when something was uploaded since, and once on the first frame it opens */
         static int s_closedPrev;
         static unsigned s_revSeen;
         int iris = 0, hole = 0;
@@ -341,16 +334,25 @@ void ndsFrontDraw(void)
         }
         const int closed = iris && hole <= 6; /* a few pixels (the ring's inner corners, taxicab distance) */
         if ((closed || (s_closedPrev && !closed)) && g_ndsVramRev != s_revSeen) {
-            ndsFrontRefreshAll();
+            ndsFrontReset(); /* from nothing: only what the new screen asks for gets memory */
             s_revSeen = g_ndsVramRev;
         }
         s_closedPrev = closed;
     }
+
+    /* the pages this frame needs, converted before anything is drawn */
+    for (int i = 0; i < n; i++) {
+        const struct SrFrontPrim *p = &g_srFront[g_srFrontOrder[i]];
+        if (((p->colour >> 24) & 3) != SR_FP_FLAT) (void)primTex(p);
+    }
+    if (g_srFrontLogo.active) (void)logoTex();
+    memset(s_mtc, 0, sizeof s_mtc);
     const int models = g_srFrontModels && g_srFrontModelCount > 0;
     const int podium = g_srFrontPodium && g_srFrontPodiumCount > 0;
     if (podium) requestRacerPages(); /* before the models: the podium racer is what the screen is for, and the first asked get the memory */
     if (models) requestModelPages();
     ndsFrontCommit();
+    memset(s_mtc, 0, sizeof s_mtc); /* the commit may have moved the slots */
     if (models || podium) collectModelFaces(); else s_nmf = 0;
     if (s_nmf > 1) qsort(s_mf, s_nmf, sizeof s_mf[0], cmpFace);
     {   /* the depth step: the sequence is every primitive and face, inside the range the geometry engine keeps (-100 .. -4000) */

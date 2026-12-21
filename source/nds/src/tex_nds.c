@@ -616,7 +616,8 @@ const NdsTexSlot *ndsLodSlots(void) { return s_lodTex; }
  * --------------------------------------------------------------------------------------------------------------- */
 #define FS_MAX 128
 enum { FS_FREE, FS_PENDING, FS_READY, FS_DIRTY };
-static struct { uint16_t tpage, clut, w; uint8_t state, half; NdsTexSlot s; } s_fs[FS_MAX];
+static struct { uint16_t tpage, clut, w; uint8_t state, half; unsigned used; NdsTexSlot s; } s_fs[FS_MAX];
+static unsigned s_frontFrame; /* front draws so far: a slot asked for in the last few is in use */
 static unsigned s_nfs;
 static unsigned s_nPending;
 
@@ -654,6 +655,16 @@ static void frontInvalidate(int x, int y, int w, int h)
     }
 }
 
+/* a screen of the front end starts drawing: the slots asked for from now on are the ones in use */
+void ndsFrontFrame(void) { s_frontFrame++; }
+
+/* the menus' transition circle is closed: the next screen's pages are loaded from nothing (user, 2026-12-20: the slots of the screens
+ * that are gone piled up, 13 after a clean start, 25 and 496 KB after a race) */
+void ndsFrontReset(void)
+{
+    if (s_owner == 2) frontReset();
+}
+
 /* Every converted front page and palette is copied again from the shadow, with the 3D engine idle (user, 2026-12-20: textures
  * that sometimes did not load; the menus' transition circle is the moment to load everything the next screen names). Slots
  * that did not get memory are tried again. */
@@ -680,12 +691,15 @@ static const NdsTexSlot *frontSlot(unsigned tpage, unsigned clut, unsigned w, un
     if (depth == 2) clut = 0;
     else w = 0;
     for (unsigned i = 0; i < s_nfs; i++)
-        if (s_fs[i].tpage == tpage && s_fs[i].clut == clut && s_fs[i].w == w && s_fs[i].half == half)
+        if (s_fs[i].tpage == tpage && s_fs[i].clut == clut && s_fs[i].w == w && s_fs[i].half == half) {
+            s_fs[i].used = s_frontFrame;
             return s_fs[i].state == FS_READY && s_fs[i].s.tex ? &s_fs[i].s : 0;
+        }
     if (s_nfs == FS_MAX) return 0;
     s_fs[s_nfs].tpage = (uint16_t)tpage, s_fs[s_nfs].clut = (uint16_t)clut, s_fs[s_nfs].w = (uint16_t)w;
     s_fs[s_nfs].state = FS_PENDING;
     s_fs[s_nfs].half = (uint8_t)half;
+    s_fs[s_nfs].used = s_frontFrame;
     s_fs[s_nfs].s.tex = 0;
     s_nfs++, s_nPending++;
     return 0;
@@ -741,13 +755,17 @@ int ndsFrontCommit(void)
     const int fail = g_ndsGx.texFail;
     for (unsigned i = 0; i < s_nfs; i++)
         if (s_fs[i].state == FS_PENDING || s_fs[i].state == FS_DIRTY) frontConvert(i);
-    if (g_ndsGx.texFail != fail) { /* memory ran out (earlier pages are dead weight): lay everything out again */
-        unsigned n = s_nfs;
-        static struct { uint16_t tpage, clut, w; } keep[FS_MAX];
-        for (unsigned i = 0; i < n; i++) keep[i].tpage = s_fs[i].tpage, keep[i].clut = s_fs[i].clut, keep[i].w = s_fs[i].w;
+    if (g_ndsGx.texFail != fail) { /* memory ran out (the pages of screens that are gone are dead weight): lay out again what the last frames asked for */
+        unsigned n = 0;
+        static struct { uint16_t tpage, clut, w; uint8_t half; unsigned used; } keep[FS_MAX];
+        for (unsigned i = 0; i < s_nfs; i++)
+            if (s_frontFrame - s_fs[i].used <= 2)
+                keep[n].tpage = s_fs[i].tpage, keep[n].clut = s_fs[i].clut, keep[n].w = s_fs[i].w, keep[n].half = s_fs[i].half,
+                keep[n].used = s_fs[i].used, n++;
         frontReset();
         for (unsigned i = 0; i < n; i++) {
-            s_fs[i].tpage = keep[i].tpage, s_fs[i].clut = keep[i].clut, s_fs[i].w = keep[i].w;
+            s_fs[i].tpage = keep[i].tpage, s_fs[i].clut = keep[i].clut, s_fs[i].w = keep[i].w, s_fs[i].half = keep[i].half;
+            s_fs[i].used = keep[i].used, s_fs[i].state = FS_PENDING, s_fs[i].s.tex = 0;
             frontConvert(i);
         }
         s_nfs = n;
