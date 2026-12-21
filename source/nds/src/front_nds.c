@@ -308,21 +308,29 @@ void ndsFrontDraw(void)
     }
     if (g_srFrontLogo.active) (void)logoTex();
     memset(s_mtc, 0, sizeof s_mtc);
-    {   /* the transition circle (RenderFadeOverlay: black flat primitives at depth 0): a screen's pages are loaded in it, so every
-         * converted page is copied again while it runs (when something was uploaded, at most every 4th frame) and once when it ends */
-        static int s_irisPrev, s_since = 99;
+    {   /* the transition circle (RenderFadeOverlay: black flat primitives at depth 0, a ring whose hole shrinks to nothing): the next
+         * screen's pages are loaded while it is closed (user, 2026-12-20: load when the circle is completely closed), so every converted
+         * page is copied again on the frames it is closed when something was uploaded since, and once on the first frame it opens */
+        static int s_closedPrev;
         static unsigned s_revSeen;
-        int iris = 0;
-        for (int i = 0; i < n && !iris; i++) {
+        int iris = 0, hole = 0;
+        for (int i = 0; i < n; i++) {
             const struct SrFrontPrim *p = &g_srFront[g_srFrontOrder[i]];
-            iris = ((p->colour >> 24) & 3) == SR_FP_FLAT && (p->colour & 0xFFFFFFu) == 0 && g_srFrontZ[g_srFrontOrder[i]] == 0;
+            if (((p->colour >> 24) & 3) != SR_FP_FLAT || (p->colour & 0xFFFFFFu) != 0 || g_srFrontZ[g_srFrontOrder[i]] != 0) continue;
+            iris = 1;
+            int near = 1 << 20; /* the corner nearest the screen's centre: the hole's radius at this segment */
+            for (int k = 0; k < 4; k++) {
+                const int dx = p->x[k] - 160, dy = p->y[k] - 120, d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+                if (d < near) near = d;
+            }
+            if (near > hole) hole = near;
         }
-        s_since++;
-        if ((iris || s_irisPrev) && g_ndsVramRev != s_revSeen && (s_since >= 4 || (s_irisPrev && !iris))) {
+        const int closed = iris && hole <= 6; /* a few pixels (the ring's inner corners, taxicab distance) */
+        if ((closed || (s_closedPrev && !closed)) && g_ndsVramRev != s_revSeen) {
             ndsFrontRefreshAll();
-            s_revSeen = g_ndsVramRev, s_since = 0;
+            s_revSeen = g_ndsVramRev;
         }
-        s_irisPrev = iris;
+        s_closedPrev = closed;
     }
     const int models = g_srFrontModels && g_srFrontModelCount > 0;
     if (models) requestModelPages();
