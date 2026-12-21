@@ -28,6 +28,19 @@ typedef struct {
     uint16_t pad;
 } NdsTexSlot;
 
+/* a menu face already projected to the 320 x 240 screen and lit (front_nds.c draws them by depth): the scene models' faces
+ * and the podium racers' (world_nds.c ndsPodiumFaces). u / v in 1/16 texel of the full-size page; racer = whole page, else
+ * the model's half-size one */
+struct NdsFrontFace {
+    uint16_t z;           /* the bucket: the game's depth / 2 */
+    uint8_t quad, racer;
+    uint16_t tpage, clut;
+    int16_t x[4], y[4];
+    uint16_t rgb[4];      /* 15-bit GX colours */
+    uint16_t u[4], v[4];
+};
+int ndsPodiumFaces(struct NdsFrontFace *out, int max);  /* world_nds.c: the character select's / results' racers */
+
 /* Statistics shown on the sub screen (world_nds.c fills them, platform_nds.c prints them). */
 typedef struct {
     int parts;        /* parts that passed the cull */

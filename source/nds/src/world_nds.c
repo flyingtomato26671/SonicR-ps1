@@ -1885,3 +1885,105 @@ void sr_consoleFrameReady(void)
 {
     ndsWorldDraw();
 }
+
+
+/* ---- the racers on the menus' podiums (RenderCharacterOnPodium: front.c's g_srFrontPodium, limb matrices and the projection in the
+ * GTE's form) as projected, lit faces for the front end (front_nds.c merges them with the scene's by depth). The same rules as
+ * render/racers.cpp limbFaces: back faces (the game's cross product test, mirror flips it), corners nearer than 128, faces wholly
+ * past one edge. The light is the lighting row normalised by the model's brightest value, as in the race. ---- */
+#include "game/front.h"
+#define POD_MAXV 512
+static int16_t s_pdx[POD_MAXV], s_pdy[POD_MAXV];
+static int32_t s_pdz[POD_MAXV];
+static uint16_t s_pdc[POD_MAXV];
+
+static inline int32_t podCross(int ax, int ay, int bx, int by, int cx, int cy)
+{
+    return (by - ay) * (cx - ax) - (cy - ay) * (bx - ax);
+}
+
+int ndsPodiumFaces(struct NdsFrontFace *out, int max)
+{
+    if (!g_srFront || !g_srFrontPodium || g_srFrontPodiumCount <= 0) return 0;
+    const int32_t H = g_srFrontPodiumProj[0], OFX = g_srFrontPodiumProj[1], OFY = g_srFrontPodiumProj[2];
+    int n = 0;
+    for (int r = 0; r < g_srFrontPodiumCount; r++) {
+        const struct SrRacerDraw *rd = &g_srFrontPodium[r];
+        const struct SrRacerModel *m = rd->model;
+        if (!m || !rd->light) continue;
+        const unsigned nv = m->info->nverts < POD_MAXV ? m->info->nverts : POD_MAXV;
+        const unsigned lmx = ((31u << 16) + lightMax(m) - 1) / lightMax(m);
+        const int mir = rd->mirror ? 1 : 0;
+        for (unsigned i = 0; i < nv; i++) s_pdc[i] = (uint16_t)gxLight(rd->light[i], lmx);
+        for (unsigned l = 0; l < rd->nlimbs && l < SR_RACER_LIMBS; l++) {
+            const struct SrCharLimb *L = &m->limbs[l];
+            if ((rd->lodCut && L->fcount < rd->lodCut) || !L->vcount || L->vfirst + L->vcount > nv) continue;
+            const struct SrRacerLimb *K = &rd->limb[l];
+            const int32_t r0 = K->r[0], r1 = K->r[1], r2 = K->r[2], r3 = K->r[3], r4 = K->r[4], r5 = K->r[5], r6 = K->r[6], r7 = K->r[7], r8 = K->r[8];
+            for (unsigned i = L->vfirst; i < L->vfirst + L->vcount; i++) {
+                const struct SrCharVertex *v = &m->verts[i];
+                const int32_t vx = v->x, vy = v->y, vz = v->z;
+                const int32_t cx = K->t[0] + ((r0 * vx + r1 * vy + r2 * vz) >> 12);
+                const int32_t cy = K->t[1] + ((r3 * vx + r4 * vy + r5 * vz) >> 12);
+                int32_t cz = K->t[2] + ((r6 * vx + r7 * vy + r8 * vz) >> 12);
+                cz = cz < 0 ? 0 : cz > 0xFFFF ? 0xFFFF : cz;
+                s_pdz[i] = cz;
+                int32_t q = 0x1FFFF;
+                if (cz * 2 > H) q = (int32_t)(((int64_t)H << 16) / (cz ? cz : 1));
+                if (q > 0x1FFFF) q = 0x1FFFF;
+                const int32_t ix = cx > 32767 ? 32767 : cx < -32768 ? -32768 : cx, iy = cy > 32767 ? 32767 : cy < -32768 ? -32768 : cy;
+                int32_t sx = (int32_t)(((int64_t)OFX + (int64_t)ix * q) >> 16), sy = (int32_t)(((int64_t)OFY + (int64_t)iy * q) >> 16);
+                if (g_ndsWide) sx = 160 + (sx - 160) * 5 / 6;
+                s_pdx[i] = (int16_t)(sx > 1023 ? 1023 : sx < -1024 ? -1024 : sx);
+                s_pdy[i] = (int16_t)(sy > 1023 ? 1023 : sy < -1024 ? -1024 : sy);
+            }
+            const struct SrCharFace *f = &m->faces[L->ffirst];
+            for (unsigned k = 0; k < L->fcount && n < max; k++, f++) {
+                const unsigned ix[4] = {f->v0, f->v1, f->v2, f->v3};
+                const int quad = (f->flags & 1) != 0, nc = quad ? 4 : 3;
+                int ok = 1;
+                for (int c = 0; c < nc; c++)
+                    if (ix[c] >= nv || ix[c] < L->vfirst || ix[c] >= L->vfirst + L->vcount || s_pdz[ix[c]] < 128) { ok = 0; break; }
+                if (!ok) continue;
+                if (!(f->flags & 4)) {
+                    int32_t cr = podCross(s_pdx[ix[0]], s_pdy[ix[0]], s_pdx[ix[1]], s_pdy[ix[1]], s_pdx[ix[2]], s_pdy[ix[2]]);
+                    if (mir) cr = -cr;
+                    if (cr > 0) {
+                        if ((f->flags & 3) != 3) continue;
+                        int32_t c2 = podCross(s_pdx[ix[0]], s_pdy[ix[0]], s_pdx[ix[2]], s_pdy[ix[2]], s_pdx[ix[3]], s_pdy[ix[3]]);
+                        if (mir) c2 = -c2;
+                        if (c2 > 0) continue;
+                    }
+                }
+                int x0 = s_pdx[ix[0]], x1 = x0, y0 = s_pdy[ix[0]], y1 = y0;
+                for (int c = 1; c < nc; c++) {
+                    const int px = s_pdx[ix[c]], py = s_pdy[ix[c]];
+                    x0 = px < x0 ? px : x0, x1 = px > x1 ? px : x1, y0 = py < y0 ? py : y0, y1 = py > y1 ? py : y1;
+                }
+                if (x1 < 0 || y1 < 0 || x0 > 319 || y0 > 239) continue;
+                struct NdsFrontFace *o = &out[n++];
+                const int32_t sum = quad ? s_pdz[ix[0]] + s_pdz[ix[1]] + s_pdz[ix[2]] + s_pdz[ix[3]]
+                                         : s_pdz[ix[0]] + s_pdz[ix[1]] + 2 * s_pdz[ix[2]];
+                o->z = (uint16_t)((sum >> 7) > 65535 ? 65535 : (sum >> 7));
+                o->quad = (uint8_t)quad, o->racer = 1;
+                const unsigned pg = f->page & 1;
+                o->tpage = pg ? (448 / 64) | (1 << 4) | (1 << 7) : (320 / 64) | (1 << 4) | (1 << 7);
+                o->clut = (uint16_t)((pg ? 510u : 509u) << 6);
+                const uint8_t fu[4] = {f->u0, f->u1, f->u2, f->u3}, ft[4] = {f->t0, f->t1, f->t2, f->t3};
+                int umn = fu[0], umx = fu[0], tmn = ft[0], tmx = ft[0];
+                for (int c = 1; c < nc; c++) {
+                    if (fu[c] < umn) umn = fu[c];
+                    if (fu[c] > umx) umx = fu[c];
+                    if (ft[c] < tmn) tmn = ft[c];
+                    if (ft[c] > tmx) tmx = ft[c];
+                }
+                for (int c = 0; c < nc; c++) {
+                    o->x[c] = s_pdx[ix[c]], o->y[c] = s_pdy[ix[c]], o->rgb[c] = s_pdc[ix[c]];
+                    o->u[c] = (uint16_t)(umx == umn ? umn * 16 + 8 : umn * 16 + 2 + ((fu[c] - umn) * ((umx + 1) * 16 - 2 - (umn * 16 + 2))) / (umx - umn));
+                    o->v[c] = (uint16_t)(tmx == tmn ? tmn * 16 + 8 : tmn * 16 + 2 + ((ft[c] - tmn) * ((tmx + 1) * 16 - 2 - (tmn * 16 + 2))) / (tmx - tmn));
+                }
+            }
+        }
+    }
+    return n;
+}

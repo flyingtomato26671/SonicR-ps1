@@ -141,11 +141,11 @@ static void drawLogo(void)
 extern int g_sinTable[5120];
 extern int g_ndsWide; /* world_nds.c */
 #define MAXV 512 /* SR_FRONT_3D_VERTS */
-#define MAXFACES 1200
+#define MAXFACES 1400
 static int16_t s_mx[MAXV], s_my[MAXV];
 static int32_t s_mz[MAXV];
 static uint32_t s_mrgb[MAXV];
-struct MFace { uint16_t z; uint8_t quad; int16_t x[4], y[4]; uint32_t rgb[4]; const uint32_t *t; }; /* a face with its corners already projected and lit */
+#define MFace NdsFrontFace /* a face with its corners already projected and lit (nds_gx.h) */
 static struct MFace s_mf[MAXFACES];
 static unsigned s_nmf;
 static unsigned s_modelsDrawn;
@@ -191,21 +191,19 @@ static void transformModel(const struct SrFrontModel *m)
     }
 }
 
-static struct { uint16_t tp, cl; const NdsTexSlot *s; } s_mtc[8]; /* the slots the last faces used; emptied each frame (a relayout moves them) */
+static struct { uint16_t tp, cl; uint8_t racer; const NdsTexSlot *s; } s_mtc[8]; /* the slots the last faces used; emptied each frame (a relayout moves them) */
 static unsigned s_mtNext;
-static const NdsTexSlot *modelTex(unsigned tpage, unsigned clut, unsigned w)
+static const NdsTexSlot *faceTex(unsigned tpage, unsigned clut, int racer)
 {
-    #define c s_mtc
-    #define next s_mtNext
     const unsigned key = tpage & 0x19F;
     for (int i = 0; i < 8; i++)
-        if (c[i].s && c[i].tp == key && c[i].cl == clut) return c[i].s;
-    const NdsTexSlot *s = ndsFrontTexModel(key, clut);
-    (void)w;
-    if (s) c[next & 7].tp = (uint16_t)key, c[next & 7].cl = (uint16_t)clut, c[next & 7].s = s, next++;
+        if (s_mtc[i].s && s_mtc[i].tp == key && s_mtc[i].cl == clut && s_mtc[i].racer == racer) return s_mtc[i].s;
+    const NdsTexSlot *s = racer ? ndsFrontTex(key, clut, 0) : ndsFrontTexModel(key, clut);
+    if (s) {
+        const unsigned k = s_mtNext++ & 7;
+        s_mtc[k].tp = (uint16_t)key, s_mtc[k].cl = (uint16_t)clut, s_mtc[k].racer = (uint8_t)racer, s_mtc[k].s = s;
+    }
     return s;
-    #undef c
-    #undef next
 }
 
 /* every face's page, so that the commit converts them before the frame draws; the faces that survive the culling go in s_mf by depth */
@@ -219,9 +217,17 @@ static void requestModelPages(void)
         if (!f || !tr) continue;
         for (unsigned fi = 0; fi < m->nf; fi++, f += 8) {
             const uint32_t *t = tr + 3u * (f[4] | (uint32_t)f[5] << 8);
-            (void)modelTex((t[1] >> 16) & 0xFFFF, t[0] >> 16, 0);
+            (void)faceTex((t[1] >> 16) & 0xFFFF, t[0] >> 16, 0);
         }
     }
+}
+
+/* the racers' two shared pages, when a podium shows them */
+static void requestRacerPages(void)
+{
+    if (!g_srFrontPodium || g_srFrontPodiumCount <= 0) return;
+    (void)faceTex((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, 1);
+    (void)faceTex((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, 1);
 }
 
 static int cmpFace(const void *a, const void *b)
@@ -234,7 +240,7 @@ static int cmpFace(const void *a, const void *b)
 static void collectModelFaces(void)
 {
     s_nmf = 0;
-    const int nm = g_srFrontModelCount;
+    const int nm = g_srFrontModels ? g_srFrontModelCount : 0;
     for (int i = 0; i < nm; i++) {
         const struct SrFrontModel *m = &g_srFrontModels[i];
         if (!m->v || !m->f || !m->t || m->nv > MAXV) continue;
@@ -269,30 +275,34 @@ static void collectModelFaces(void)
             }
             if (x1 < 0 || y1 < 0 || x0 > 319 || y0 > 239) continue;
             struct MFace *o = &s_mf[s_nmf++];
-            o->z = (uint16_t)((sum / nc) >> 1), o->quad = (uint8_t)quad;
-            for (int k = 0; k < nc; k++) o->x[k] = s_mx[ix[k]], o->y[k] = s_my[ix[k]], o->rgb[k] = s_mrgb[ix[k]];
-            o->t = (const uint32_t *)m->t + 3u * (f[4] | (uint32_t)f[5] << 8);
+            o->z = (uint16_t)((sum / nc) >> 1), o->quad = (uint8_t)quad, o->racer = 0;
+            const uint32_t *t = (const uint32_t *)m->t + 3u * (f[4] | (uint32_t)f[5] << 8);
+            o->tpage = (uint16_t)((t[1] >> 16) & 0xFFFF), o->clut = (uint16_t)(t[0] >> 16);
+            const unsigned uv[4] = {t[0] & 0xFFFF, t[1] & 0xFFFF, t[2] & 0xFFFF, t[2] >> 16};
+            for (int k = 0; k < nc; k++) {
+                const uint32_t c = s_mrgb[ix[k]];
+                o->x[k] = s_mx[ix[k]], o->y[k] = s_my[ix[k]], o->rgb[k] = (uint16_t)gx15(c);
+                o->u[k] = (uint16_t)((uv[k] & 0xFF) * 16 + 8), o->v[k] = (uint16_t)(((uv[k] >> 8) & 0xFF) * 16 + 8);
+            }
         }
     }
-    (void)cmpFace;
+    if (g_srFrontPodium && g_srFrontPodiumCount > 0 && s_nmf < MAXFACES) s_nmf += (unsigned)ndsPodiumFaces(&s_mf[s_nmf], (int)(MAXFACES - s_nmf));
 }
 
 /* one collected face */
 static void drawModelFace(const struct MFace *mf)
 {
     const int quad = mf->quad, nc = quad ? 4 : 3;
-    const uint32_t *t = mf->t;
-    const NdsTexSlot *ts = modelTex((t[1] >> 16) & 0xFFFF, t[0] >> 16, 0);
+    const NdsTexSlot *ts = faceTex(mf->tpage, mf->clut, mf->racer);
     if (!ts || !ts->tex) return;
-    const unsigned uv[4] = {t[0] & 0xFFFF, t[1] & 0xFFFF, t[2] & 0xFFFF, t[2] >> 16};
     const unsigned sh = (ts->tex >> 30) & 1; /* a half-size page: the coordinates halve */
     const int z = -100 - (s_seq++ * s_step);
     polyFormat(SR_FB_OPAQUE);
     bind(ts);
     GFX_BEGIN = quad ? 1 : 0;
     for (int k = 0; k < nc; k++) {
-        GFX_COLOR = gx15(mf->rgb[k]);
-        GFX_TEX_COORD = (uint32_t)((((uv[k] & 0xFF) * 16 + 8) >> sh) & 0xFFFF) | ((uint32_t)((((uv[k] >> 8) & 0xFF) * 16 + 8) >> sh) << 16);
+        GFX_COLOR = mf->rgb[k];
+        GFX_TEX_COORD = (uint32_t)((mf->u[k] >> sh) & 0xFFFF) | ((uint32_t)(mf->v[k] >> sh) << 16);
         GFX_VERTEX16 = ((uint32_t)(uint16_t)fy(mf->y[k]) << 16) | (uint16_t)fx(mf->x[k]);
         GFX_VERTEX16 = (uint16_t)z;
     }
@@ -337,9 +347,11 @@ void ndsFrontDraw(void)
         s_closedPrev = closed;
     }
     const int models = g_srFrontModels && g_srFrontModelCount > 0;
+    const int podium = g_srFrontPodium && g_srFrontPodiumCount > 0;
     if (models) requestModelPages();
+    if (podium) requestRacerPages();
     ndsFrontCommit();
-    if (models) collectModelFaces(); else s_nmf = 0;
+    if (models || podium) collectModelFaces(); else s_nmf = 0;
     if (s_nmf > 1) qsort(s_mf, s_nmf, sizeof s_mf[0], cmpFace);
     {   /* the depth step: the sequence is every primitive and face, inside the range the geometry engine keeps (-100 .. -4000) */
         const int items = n + (int)s_nmf + 1;
