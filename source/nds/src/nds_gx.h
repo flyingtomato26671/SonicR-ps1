@@ -96,7 +96,8 @@ extern struct NdsPageInfo g_ndsPageInfo[24];
 extern int g_ndsPageN;
 extern unsigned g_ndsBindGen;                                        /* layouts of texture memory so far */
 extern unsigned g_ndsRacerRev;                                      /* uploads that touched the racers' pages or CLUTs */
-int ndsRacerDirty(void);                                            /* the race's characters were read after the bind */
+int ndsRacerDirty(void);
+void ndsTexAnim(void); /* the course's texture animation frames (tex_nds.c) */                                            /* the race's characters were read after the bind */
 void ndsRacerRefresh(void);                                         /* copy their pages and CLUTs again (the engine must be idle) */
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
 void ndsFrontStats(int out[4]);                                      /* front slots: total, converted, converted without memory, pending */

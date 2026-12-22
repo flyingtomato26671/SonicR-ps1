@@ -164,6 +164,15 @@ static void loadDoors(uint8_t *pack, const char *path)
 #endif
 }
 
+#ifdef SONICR_NDS
+/* the DS bakes display lists of the parts / decorations: the ones holding a door's faces must not be (world_nds.c) */
+unsigned sr_courseDoorList(const struct SrDoorGroup **g, const struct SrDoorFace **f)
+{
+    *g = s_doorGroup, *f = s_doorFace;
+    return s_doorGroups;
+}
+#endif
+
 void sr_courseDoors(void)
 {
 #ifdef SONICR_ORACLE

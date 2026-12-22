@@ -94,6 +94,11 @@ static const struct SrGridInfo *s_grid;
 static const uint8_t *s_gvis, *s_tmap;
 static const struct SrGridLod *s_glod;
 static const struct SrTexRef *s_gtrf;
+/* ring doors (sr_course.c): the parts / decorations holding a door's faces are not baked: their TexRefs change with the game's state */
+extern void sr_courseDoors(void);
+extern unsigned sr_courseDoorList(const struct SrDoorGroup **g, const struct SrDoorFace **f);
+#define NOBAKE_MAX 1536
+static uint8_t s_noBake[NOBAKE_MAX]; /* by world-list index: parts, decorations, decoration pieces */
 NDS_DTCM_BSS static uint32_t s_gridBlocks[32]; /* per block row: bit b = the 4 x 4 block holds a drawn tile */
 
 void ndsGxInit(void)
@@ -134,6 +139,7 @@ static void bindCourse(const uint8_t *pack)
 #endif
     ndsLoadingEnd();
     uint32_t size;
+    memset(s_noBake, 0, sizeof s_noBake);
     s_info = (const struct SrCourseInfo *)sr_packSection(pack, SRPK_ID('I', 'N', 'F', 'O'), &size);
     s_parts = (const struct SrPart *)sr_packSection(pack, SRPK_ID('P', 'A', 'R', 'T'), &size);
     s_pv = (const struct SrVertex *)sr_packSection(pack, SRPK_ID('P', 'V', 'T', 'X'), &size);
@@ -151,6 +157,29 @@ static void bindCourse(const uint8_t *pack)
     s_tmap = sr_packSection(pack, SRPK_ID('T', 'M', 'A', 'P'), &size);
     s_glod = (const struct SrGridLod *)sr_packSection(pack, SRPK_ID('G', 'L', 'O', 'D'), &size);
     s_gtrf = (const struct SrTexRef *)sr_packSection(pack, SRPK_ID('G', 'T', 'R', 'F'), &size);
+    {   /* which parts / decorations hold door faces */
+        const struct SrDoorGroup *dg;
+        const struct SrDoorFace *dfc;
+        const unsigned ng = sr_courseDoorList(&dg, &dfc);
+        const unsigned np = s_info ? s_info->nparts : 0, nd = s_decos ? s_info->ndecs : 0;
+        for (unsigned i = 0; i < ng; i++)
+            for (unsigned k = 0; k < dg[i].count; k++) {
+                const struct SrDoorFace *f = &dfc[dg[i].first + k];
+                if (!f->deco) {
+                    for (unsigned q = 0; q < np; q++)
+                        if (f->face >= s_parts[q].ffirst && f->face < s_parts[q].ffirst + s_parts[q].fcount && q < NOBAKE_MAX) s_noBake[q] = 1;
+                } else {
+                    for (unsigned q = 0; q < nd; q++) {
+                        const struct SrDeco *d = &s_decos[q];
+                        if (f->face < d->ffirst || f->face >= d->ffirst + d->ntris + d->nquads) continue;
+                        if (np + q < NOBAKE_MAX) s_noBake[np + q] = 1;
+                        if (d->ccount && s_dcl)
+                            for (unsigned c = 0; c < d->ccount; c++)
+                                if (np + nd + d->cfirst + c < NOBAKE_MAX) s_noBake[np + nd + d->cfirst + c] = 1;
+                    }
+                }
+            }
+    }
     {
         uint32_t gs = 0;
         const void *gt = sr_packSection(pack, SRPK_ID('G', 'T', 'R', 'F'), &gs);
@@ -1493,6 +1522,8 @@ void ndsWorldDraw(void)
         bindCourse(pack);
         s_gen = gen;
     }
+    ndsTexAnim();
+    sr_courseDoors(); /* the ring doors' faces follow the game's state (P12c) */
     if (ndsRacerDirty()) {
         /* the race's characters were read after the bind (or a rematch changed them): once their uploads have stopped for
          * a few frames the texture memory is laid out again, so each page keeps only what the characters of this race
@@ -1689,7 +1720,7 @@ void ndsWorldDraw(void)
             }
             const int facesBefore = faces;
 #ifndef NDS_NO_DLIST
-            if (!fading && s_ring && idx < WL_ENTRIES) {
+            if (!fading && s_ring && idx < WL_ENTRIES && !s_noBake[idx]) {
                 struct WorldList *e = &s_wl[idx];
                 const uint32_t key = wlKey(lodStep);
                 if (!wlValid(e, key) && s_bakes < WL_BAKES) s_bakes++, bakePart(e, p, lodStep, slot, slotCount, key);
@@ -1798,7 +1829,7 @@ void ndsWorldDraw(void)
                 }
 #ifndef NDS_NO_DLIST
                 const unsigned wli = d->ccount && s_dcl ? np + nd + d->cfirst + pc : np + di;
-                if (!fading && s_ring && wli < WL_ENTRIES) {
+                if (!fading && s_ring && wli < WL_ENTRIES && !s_noBake[wli]) {
                     struct WorldList *e = &s_wl[wli];
                     const uint32_t key = wlKey(1);
                     if (!wlValid(e, key) && s_bakes < WL_BAKES) s_bakes++, bakeDeco(e, dv, df, nf, slot, slotCount, key);

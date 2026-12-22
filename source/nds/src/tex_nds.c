@@ -587,6 +587,55 @@ void ndsRacerRefresh(void)
     s_racerRevDone = g_ndsRacerRev;
 }
 
+
+/* The course's texture animations (sr_course.c, plan D42): the console copies a frame over a cell of VRAM when the game's step
+ * changes. Here the copy goes to the shadow and the DS pages covering the cell are filled again from it (once a frame each). */
+extern unsigned sr_courseTexAnim(uint32_t *words, unsigned room);
+void ndsTexAnim(void)
+{
+    if (s_owner != 1) return;
+    uint32_t w[4 * 8];
+    const unsigned n = sr_courseTexAnim(w, 4 * 8);
+    if (!n) return;
+    uint32_t done[16];
+    unsigned nd = 0;
+    int opened = 0;
+    for (unsigned i = 0; i + 3 < n; i += 4) {
+        const int sx = (int)(w[i + 1] & 0xFFFF), sy = (int)(w[i + 1] >> 16), dx = (int)(w[i + 2] & 0xFFFF), dy = (int)(w[i + 2] >> 16),
+                  cw = (int)(w[i + 3] & 0xFFFF), ch = (int)(w[i + 3] >> 16);
+        if (sx < SH_X0 || dx < SH_X0 || sx + cw > 1024 || dx + cw > 1024 || sy < 0 || dy < 0 || sy + ch > SH_H || dy + ch > SH_H) continue;
+        for (int r = 0; r < ch; r++) memmove(&s_vram[dy + r][dx - SH_X0], &s_vram[sy + r][sx - SH_X0], (size_t)cw * 2);
+        for (int px = dx / 64; px <= (dx + cw - 1) / 64; px++)
+            for (int py = dy / 256; py <= (dy + ch - 1) / 256; py++)
+                for (unsigned depth = 0; depth < 2; depth++) {
+                    const unsigned tpage = (unsigned)px | ((unsigned)py << 4) | (depth << 7);
+                    const unsigned key = (tpage & 31) | (depth << 5);
+                    if (s_pageOff[key] < 0) continue;
+                    unsigned k = 0;
+                    while (k < nd && done[k] != key) k++;
+                    if (k < nd || nd >= 16) continue;
+                    done[nd++] = key;
+                    if (!opened) {
+                        opened = 1;
+                        vramSetBankA(VRAM_A_LCD);
+                        vramSetBankB(VRAM_B_LCD);
+                        vramSetBankC(VRAM_C_LCD);
+                        vramSetBankD(VRAM_D_LCD);
+                    }
+                    const int off = s_pageOff[key];
+                    if (s_shrink[key]) fillPageHalf(tpage, off, depth);
+                    else if (s_pageSC[key] != 5 || s_pageTC[key] != 5) fillPageTrim(tpage, off, depth, s_pageSC[key], s_pageTC[key]);
+                    else fillPage(tpage, off, depth ? 128 : 64);
+                }
+    }
+    if (opened) {
+        vramSetBankA(VRAM_A_TEXTURE);
+        vramSetBankB(VRAM_B_TEXTURE);
+        vramSetBankC(VRAM_C_TEXTURE);
+        vramSetBankD(VRAM_D_TEXTURE);
+    }
+}
+
 int g_ndsRacerSlots[2];
 const NdsTexSlot *ndsRacerTex(unsigned page)
 {
