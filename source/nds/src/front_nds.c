@@ -17,7 +17,9 @@
 #include <string.h>
 
 #include "nds_gx.h"
+#define SR_ENV_DEFINE /* the title "R"'s tables (gen/srenvmap.h) */
 #include "game/front.h"
+#include "gen/srenvmap.h"
 
 /* the PlayStation's 320 x 240 screen as GX coordinates under an identity projection (the same as world_nds.c's sky) */
 static inline int fx(int x) { return x * 128 / 5 - 4096; }
@@ -237,6 +239,7 @@ static int cmpFace(const void *a, const void *b)
 }
 
 /* the faces of every model that pass the game's own tests: behind the eye or past the far clip, back faces, off the screen */
+static void collectEnvFaces(void);
 static void collectModelFaces(void)
 {
     s_nmf = 0;
@@ -286,7 +289,114 @@ static void collectModelFaces(void)
             }
         }
     }
+    collectEnvFaces();
     if (g_srFrontPodium && g_srFrontPodiumCount > 0 && s_nmf < MAXFACES) s_nmf += (unsigned)ndsPodiumFaces(&s_mf[s_nmf], (int)(MAXFACES - s_nmf));
+}
+
+
+/* The env-mapped models (render/envmap.cpp in C): the title's "R" and the results' trophy. Projected with the game's maths into
+ * the same faces as the models; each triangle's bucket is its depth sum / 3 / 2, so it falls among the primitives as the console's does. */
+extern int g_sinTable[];
+extern int g_dispCenterX, g_dispCenterY, g_dispProjScaleX, g_dispProjScaleY;
+extern int g_clipLeft, g_clipRight, g_clipTop, g_clipBottom;
+
+static uint32_t isqrt32(uint32_t n)
+{
+    uint32_t root = 0, bit = 1u << 30;
+    while (bit > n) bit >>= 2;
+    while (bit) {
+        if (n >= root + bit) n -= root + bit, root = (root >> 1) + bit;
+        else root >>= 1;
+        bit >>= 2;
+    }
+    return root;
+}
+
+static void envUV(const int32_t *m, const struct SrEnvVertex *p, int *uo, int *vo)
+{
+    const int32_t nx = p->nx, ny = -p->ny, nz = p->nz;
+    const int32_t tn0 = (nx * m[0] + ny * m[4] + nz * m[8]) / 4096;
+    const int32_t tn1 = (nx * m[1] + ny * m[5] + nz * m[9]) / 4096;
+    const int32_t tn2 = (nx * m[2] + ny * m[6] + nz * m[10]) / 4096;
+    const int32_t dot = (tn2 * -4096) / 4096;
+    int32_t u, v;
+    if (dot >= 0) {
+        const int32_t refX = (tn0 * dot) / 2048, refY = (tn1 * dot) / 2048, refZ = (tn2 * dot) / 2048 + 4096;
+        const int32_t mag = (int32_t)isqrt32((uint32_t)(refX * refX + refY * refY)) + 1;
+        const int32_t normX = (refX * 4096) / mag, normY = (-refY * 4096) / mag;
+        int32_t arg = refZ * 2 + 0x2000;
+        arg = arg < 0 ? 0 : arg > 16384 ? 16384 : arg;
+        const int32_t scale = (int32_t)isqrt32((uint32_t)(arg >> 4) * 16u);
+        u = normX * scale * 8 + 0x400000;
+        v = normY * scale * 8 + 0x400000;
+    } else {
+        u = v = 0x1000 * 0x400 + 0x200;
+    }
+    int32_t tu = u >> 16, tv = v >> 16;
+    tu = tu < 0 ? 0 : tu > 127 ? 127 : tu;
+    tv = tv < 0 ? 0 : tv > 127 ? 127 : tv;
+    *uo = tu, *vo = tv;
+}
+
+static void collectEnvFaces(void)
+{
+    const struct SrEnvCall *c = &g_srFrontEnv;
+    if (!c->active) return;
+    struct SrEnvMesh kR = {SR_ENV_R_VERTICES, SR_ENV_R_TRIANGLES, srEnvRVertex, &srEnvRTriangle[0][0], srEnvRRed};
+    const struct SrEnvMesh *mesh = c->mesh ? c->mesh : &kR;
+    if (mesh->nv > SR_ENV_MAX_VERTICES || mesh->nt > SR_ENV_MAX_TRIANGLES || !mesh->v || !mesh->t) return;
+    #define SINT(a) g_sinTable[(a) & 4095]
+    #define COST(a) g_sinTable[((a) & 4095) + 1024]
+    const int32_t sA = SINT(c->rotA) >> 2, cA = COST(c->rotA) >> 2, sB = SINT(c->rotB) >> 2, cB = COST(c->rotB) >> 2;
+    const int32_t sC = SINT(c->rotC) >> 2, cC = COST(c->rotC) >> 2;
+    int32_t m[12] = {0};
+    m[0] = (cC * cB) >> 12;
+    m[1] = (((sC * cB) >> 12) * cA + sB * sA) >> 12;
+    m[2] = ((-sB) * cA + ((sC * cB) >> 12) * sA) >> 12;
+    m[4] = -sC;
+    m[5] = (cC * cA) >> 12;
+    m[6] = (cC * sA) >> 12;
+    m[8] = (sB * cC) >> 12;
+    m[9] = (((sB * sC) >> 12) * cA - cB * sA) >> 12;
+    m[10] = (cB * cA + sA * ((sB * sC) >> 12)) >> 12;
+    static int32_t ez[SR_ENV_MAX_VERTICES];
+    static int16_t esx[SR_ENV_MAX_VERTICES], esy[SR_ENV_MAX_VERTICES];
+    for (int i = 0; i < mesh->nv; i++) {
+        const struct SrEnvVertex *p = &mesh->v[i];
+        const int32_t rx = p->x / 8, ry = -p->y / 8, rz = p->z / 8;
+        ez[i] = c->zBase + (rx * m[2] + ry * m[6] + rz * m[10]) / 4096;
+        esx[i] = esy[i] = 0;
+        if (ez[i] > 0) {
+            const int32_t xc = c->xOff + (rx * m[0] + ry * m[4] + rz * m[8]) / 4096;
+            const int32_t yc = c->yOff + (rx * m[1] + ry * m[5] + rz * m[9]) / 4096;
+            esx[i] = (int16_t)(g_dispCenterX + (xc * g_dispProjScaleX) / ez[i]);
+            esy[i] = (int16_t)(g_dispCenterY - (yc * g_dispProjScaleY) / ez[i]);
+        }
+    }
+    for (int t = 0; t < mesh->nt && s_nmf < MAXFACES; t++) {
+        const unsigned ia = mesh->t[3 * t], ib = mesh->t[3 * t + 1], id = mesh->t[3 * t + 2];
+        if (ia >= mesh->nv || ib >= mesh->nv || id >= mesh->nv) continue;
+        if (ez[ia] + c->zNearBias < 1 || ez[ib] + c->zNearBias < 1 || ez[id] + c->zNearBias < 1) continue;
+        if ((esy[ia] - esy[ib]) * (esx[id] - esx[ib]) - (esy[id] - esy[ib]) * (esx[ia] - esx[ib]) < 0) continue;
+        if (esx[ia] < g_clipLeft && esx[ib] < g_clipLeft && esx[id] < g_clipLeft) continue;
+        if (esx[ia] > g_clipRight && esx[ib] > g_clipRight && esx[id] > g_clipRight) continue;
+        if (esy[ia] < g_clipTop && esy[ib] < g_clipTop && esy[id] < g_clipTop) continue;
+        if (esy[ia] > g_clipBottom && esy[ib] > g_clipBottom && esy[id] > g_clipBottom) continue;
+        struct MFace *o = &s_mf[s_nmf++];
+        const unsigned vi[3] = {ia, ib, id};
+        const int32_t zs = (ez[ia] + ez[ib] + ez[id]) / 3;
+        o->z = (uint16_t)(zs < 0 ? 0 : zs > 0x1FFFE ? 0xFFFF : zs >> 1);
+        o->quad = 0, o->racer = 0;
+        o->tpage = g_srFrontEnvTex[0], o->clut = g_srFrontEnvTex[1];
+        for (int k = 0; k < 3; k++) {
+            int u, v;
+            envUV(m, &mesh->v[vi[k]], &u, &v);
+            const int red = mesh->red && ((mesh->red[vi[k] >> 5] >> (vi[k] & 31)) & 1);
+            o->x[k] = (int16_t)(esx[vi[k]] >> 1), o->y[k] = (int16_t)(esy[vi[k]] >> 1);
+            o->rgb[k] = (uint16_t)gx15(!mesh->red ? 0x808080u : red ? 0x0000FFu : 0xFF0000u);
+            o->u[k] = (uint16_t)(u * 16 + 8), o->v[k] = (uint16_t)(v * 16 + 8);
+        }
+    }
 }
 
 /* one collected face */
@@ -348,10 +458,12 @@ void ndsFrontDraw(void)
     }
     if (g_srFrontLogo.active) (void)logoTex();
     memset(s_mtc, 0, sizeof s_mtc);
-    const int models = g_srFrontModels && g_srFrontModelCount > 0;
+    const int env = g_srFrontEnv.active;
+    const int models = (g_srFrontModels && g_srFrontModelCount > 0) || env;
     const int podium = g_srFrontPodium && g_srFrontPodiumCount > 0;
     if (podium) requestRacerPages(); /* before the models: the podium racer is what the screen is for, and the first asked get the memory */
     if (models) requestModelPages();
+    if (env) (void)faceTex(g_srFrontEnvTex[0], g_srFrontEnvTex[1], 0);
     ndsFrontCommit();
     memset(s_mtc, 0, sizeof s_mtc); /* the commit may have moved the slots */
     if (models || podium) collectModelFaces(); else s_nmf = 0;
