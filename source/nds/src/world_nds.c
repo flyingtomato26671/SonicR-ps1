@@ -1000,7 +1000,7 @@ NDS_ITCM static void drawObjects(int32_t far)
         /* The ground discs (the racers', the footprints', the pickups' shadows: MISC00 cells (0..31, 48..79) and Amy's / Egg Robo's (224, 176)) take
          * the racers' polygon ID: a translucent polygon does not blend over pixels of its own ID, so a disc can no longer be drawn over
          * the racer it lies under (the depth of a flat quad could not tell, user 2026-12-20). The others have IDs of their own. */
-        const int disc = o->blend == SR_BLEND_HALF && o->page == SR_PAGE_MISC00 && ((o->u0 < 32 && o->v0 >= 48 && o->v0 < 80) || (o->u0 >= 224 && o->v0 >= 176));
+        const int disc = o->blend == SR_BLEND_HALF && o->page == SR_PAGE_MISC00 && ((o->u0 < 32 && o->v0 >= 48 && o->v0 < 80) || (o->u0 >= 224 && o->v0 >= 176) || o->v0 == 16); /* v 16: the airborne / emerald shadow's animated cells */
         GFX_POLY_FORMAT = POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(disc ? 6 : 16 + (j & 7));
         bindTex(ts);
         const uint32_t col = o->blend == SR_BLEND_HALF2X ? 0x7FFF : 0x4210; /* texel x 1 (GPU 0x80 = neutral) */
