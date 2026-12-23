@@ -130,6 +130,9 @@ void Update5PlayerRacePhysics(void)
          * UpdateHumanPlayerPhysics, not this loop. */
         for (int i = 1; i < 5; i++) {
             Player *player = &g_playerBase[i];
+#ifdef SONICR_NDS
+            if (!net_should_run_physics(i)) continue; /* the other DS's player (net_nds.c) */
+#endif
             TrackSurfaceAI(player);
             BT(12);
             PlayerPhysicsMain(player);
@@ -157,6 +160,9 @@ void Update5PlayerRacePhysics(void)
         /* Per-player loop — binary starts at edx=4 (player 1), not 0 */
         for (int i = 1; i < 5; i++) {
             Player *player = &g_playerBase[i];
+#ifdef SONICR_NDS
+            if (!net_should_run_physics(i)) continue;
+#endif
             TrackSurfaceAI(player);
             PlayerPhysicsMain(player);
             extern void UpdatePlayerMovement(Player *player);

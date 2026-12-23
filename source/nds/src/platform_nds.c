@@ -120,6 +120,7 @@ static void fpsTick(void)
 
 extern int g_ndsFrontDiag[3], g_ndsPalShared;
 extern void ndsNetLinkTest(void);
+extern void ndsNetFrame(void);
 void platform_frame(uint32_t frameStartMs)
 {
     static int s_vblStarted;
@@ -234,6 +235,7 @@ void platform_frame(uint32_t frameStartMs)
     platform_pump_events();
     while ((now = (int32_t)(platform_get_time_ms() * 100u)) + 800 < deadline) swiWaitForVBlank();
     ndsHud2dEndFrame(); /* the frame's sprites to OAM, right after a vertical blank */
+    ndsNetFrame();      /* the two-DS link's keep-alive (net_nds.c) */
     fpsTick();
 }
 

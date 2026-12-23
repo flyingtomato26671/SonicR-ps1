@@ -57,5 +57,10 @@ uint8_t net_get_slot_region(int slot) { (void)slot; return 0; }
 void net_lobby_set_mode_byte(unsigned char v) { (void)v; }
 void net_set_slot_name(int slot, const char *name) { (void)slot; (void)name; }
 void net_set_slot_platform(int slot, const char *platform, uint8_t region) { (void)slot; (void)platform; (void)region; }
+#ifdef SONICR_NDS
+extern int g_ndsRemoteSlot; /* net_nds.c: the AI slot the other DS's player drives */
+int net_should_run_physics(int playerIdx) { return playerIdx != g_ndsRemoteSlot; }
+#else
 int net_should_run_physics(int playerIdx) { (void)playerIdx; return 1; }
+#endif
 

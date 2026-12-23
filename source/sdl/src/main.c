@@ -1544,6 +1544,9 @@ race_start:
 #define LP(n) ((void)0)
 #endif
 
+#ifdef SONICR_NDS
+            { extern void ndsNetRaceTick(void); ndsNetRaceTick(); } /* the other DS's player, on an AI slot */
+#endif
             if (g_postRaceCameraMode == 0) {
                 for (int i = 0; i < (int)g_numPlayers; i++) {
                     if (!net_should_run_physics(i)) continue;
