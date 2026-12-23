@@ -52,7 +52,7 @@ echo "compiled $N sources"
 if grep -qi "multiple definition" "$WORK/link.txt"; then
     echo "FAIL: defined twice:"; grep -i "multiple definition" "$WORK/link.txt" | sort -u | head -20; exit 1
 fi
-ALLOWED='^(defaultExceptionHandler|irqEnable|irqSet|lcdMainOnTop|videoSetMode|videoSetModeSub|swiWaitForVBlank|scanKeys|keysHeld|keysDown|touchRead|mmInit|mmStreamOpen|mmStreamClose|enterCriticalSection|leaveCriticalSection|consoleDemoInit|consoleInit|iprintf|fatInitDefault|nds_shim_reg|nds_shim_gfx|nds_shim_vram|vramSetBank[A-I]|videoBgEnableSub|nds_shim_bg|nds_shim_pal|nds_shim_sub|nds_shim_dispcnt|nds_shim_oam|nds_shim_spal|nds_shim_sgfx|glInit|glEnable|glAlphaFunc|glClearColor|glClearPolyID|glClearDepth|glViewport|glFlush|glCallList|DC_FlushRange)$'
+ALLOWED='^(defaultExceptionHandler|irqEnable|irqSet|lcdMainOnTop|videoSetMode|videoSetModeSub|swiWaitForVBlank|scanKeys|keysHeld|keysDown|touchRead|mmInit|mmStreamOpen|mmStreamClose|enterCriticalSection|leaveCriticalSection|consoleDemoInit|consoleInit|iprintf|fatInitDefault|nds_shim_reg|nds_shim_gfx|nds_shim_vram|vramSetBank[A-I]|videoBgEnableSub|nds_shim_bg|nds_shim_pal|nds_shim_sub|nds_shim_dispcnt|nds_shim_oam|nds_shim_spal|nds_shim_sgfx|glInit|glEnable|glAlphaFunc|glClearColor|glClearPolyID|glClearDepth|glViewport|glFlush|glCallList|DC_FlushRange|soundPlaySample|soundKill|soundEnable|soundSetVolume|soundSetFreq)$'
 grep -o "undefined reference to \`[^']*'" "$WORK/link.txt" | sed "s/undefined reference to \`//; s/'$//" | sort -u > "$WORK/undef.txt"
 grep -Ev "$ALLOWED" "$WORK/undef.txt" > "$WORK/bad.txt" || true
 if [ -s "$WORK/bad.txt" ]; then echo "FAIL: nothing provides:"; sed 's/^/  /' "$WORK/bad.txt"; exit 1; fi

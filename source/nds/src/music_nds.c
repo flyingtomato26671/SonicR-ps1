@@ -51,12 +51,19 @@ static int s_started; /* mmInit and the stream are up */
  * The calls come from the game in the main thread; the callback runs in the interrupt, so a voice changes under a
  * critical section. */
 #define SFX_VOICES  8
+/* SFX_HW=1 (default): the effects play on the DS's own sound channels (IMA-ADPCM in hardware, the ARM7 runs them) instead of being
+ * mixed in the ARM9's stream interrupt (user, 2026-12-22). A play that finds no free channel falls back to the software voices
+ * below. make ... CFLAGS+=-DSFX_HW=0 goes back to the software mixer alone. */
+#ifndef SFX_HW
+#define SFX_HW 1
+#endif
 #define SFX_FAR_VOL 20 /* of 256: a looping voice quieter than this (about -22 dB) is skipped by the mixer (user, 2026-12-18) */
 #define SFX_SLOTS   64
 #define SFX_RAM_CAP (400 * 1024) /* what the effects may take of the heap (the course arena needs its 560 KiB) */
 
 typedef struct {
     const uint8_t *data; /* the coded nibbles after the first sample */
+    const uint8_t *hw;   /* the same bytes with the DS's 4-byte ADPCM header in front (data = hw + 4), 0 if not kept */
     uint32_t samples;
     uint16_t rate;
     int16_t first;
@@ -84,7 +91,7 @@ static const uint16_t kStep[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 
 
 static SfxSample s_smp[SFX_SLOTS];       /* by slot (shared samples point at the same data) */
 static SfxVoice s_sv[SFX_VOICES];
-static struct { uint16_t vol, gain, freq; uint8_t voiceMode, voiceLoop; int8_t voice; } s_sl[SFX_SLOTS];
+static struct { uint16_t vol, gain, freq; uint8_t voiceMode, voiceLoop; int8_t voice; int16_t hwId; uint32_t hwEnd; } s_sl[SFX_SLOTS]; /* hwId: the ARM7's channel, -1 none; hwEnd: when a one-shot ends (ms), 0 looping */
 static uint32_t s_serial;
 static int s_sfxReady;
 static uint32_t s_sfxKb, s_sfxSlots;
@@ -251,6 +258,9 @@ static void startStream(void)
                     .timer = MM_TIMER0,
                     .manual = false};
     mmStreamOpen(&st);
+#if SFX_HW
+    soundEnable(); /* libnds' sound commands (the effects' channels) go through the same ARM7 core */
+#endif
     s_started = 1;
 }
 
@@ -370,7 +380,7 @@ void sr_sndInit(void)
 {
     if (s_sfxReady) return;
     for (int i = 0; i < SFX_SLOTS; i++) {
-        s_sl[i].vol = 128, s_sl[i].gain = 256, s_sl[i].freq = 22050, s_sl[i].voice = -1;
+        s_sl[i].vol = 128, s_sl[i].gain = 256, s_sl[i].freq = 22050, s_sl[i].voice = -1, s_sl[i].hwId = -1;
     }
     for (int i = 0; i < SFX_VOICES; i++) s_sv[i].slot = -1;
     startStream();
@@ -409,11 +419,15 @@ void sr_sndInit(void)
         } else {
             const uint32_t bytes = n / 2;
             if (used + bytes > SFX_RAM_CAP) continue;
-            uint8_t *buf = (uint8_t *)malloc(bytes);
+            uint8_t *buf = (uint8_t *)malloc(((bytes + 4 + 3) & ~3u)); /* [header 4][nibbles][padding to a word] */
             if (!buf) continue;
-            if (fseek(f, (long)off, SEEK_SET) != 0 || fread(buf, 1, bytes, f) != bytes) { free(buf); continue; }
-            used += bytes;
-            sm->data = buf;
+            if (fseek(f, (long)off, SEEK_SET) != 0 || fread(buf + 4, 1, bytes, f) != bytes) { free(buf); continue; }
+            buf[0] = (uint8_t)(first & 255), buf[1] = (uint8_t)(first >> 8), buf[2] = 0, buf[3] = 0; /* predictor, step index 0 */
+            for (uint32_t z = bytes + 4; z & 3; z++) buf[z] = 0;
+            DC_FlushRange(buf, (bytes + 4 + 3) & ~3u); /* the ARM7 reads it from main RAM */
+            used += bytes + 4;
+            sm->data = buf + 4;
+            sm->hw = buf;
         }
         sm->samples = n, sm->rate = (uint16_t)rate, sm->first = (int16_t)first;
         s_sfxSlots++;
@@ -424,10 +438,60 @@ void sr_sndInit(void)
     iprintf("sfx: %u slots, %u KiB\n", (unsigned)s_sfxSlots, (unsigned)s_sfxKb);
 }
 
+
+/* ---- the effects on the DS's sound channels ---- */
+#if SFX_HW
+extern uint32_t platform_get_time_ms(void);
+
+static int hwAlive(int slot) /* the slot's channel may still be playing it (a finished one-shot's channel may be another sound's now) */
+{
+    if (s_sl[slot].hwId < 0) return 0;
+    if (s_sl[slot].hwEnd && (int32_t)(platform_get_time_ms() - s_sl[slot].hwEnd) >= 0) { s_sl[slot].hwId = -1; return 0; }
+    return 1;
+}
+
+static void hwStop(int slot)
+{
+    if (hwAlive(slot)) soundKill(s_sl[slot].hwId);
+    s_sl[slot].hwId = -1;
+}
+
+static unsigned hwFreq(int slot)
+{
+    const uint32_t f = s_sl[slot].voiceMode ? s_sl[slot].freq : 22050u;
+    uint32_t hz = (uint32_t)(((uint64_t)s_smp[slot].rate * f) / 22050u);
+    return hz < 1000 ? 1000 : hz > 48000 ? 48000 : hz;
+}
+
+static int hwVol(int slot)
+{
+    const int v = volOf(slot);
+    return v <= 0 ? 0 : v >= 256 ? 127 : (v * 127) >> 8;
+}
+
+static int hwPlay(int slot)
+{
+    const SfxSample *sm = &s_smp[slot];
+    if (!sm->hw) return 0;
+    hwStop(slot);
+    const int loop = s_sl[slot].voiceMode && s_sl[slot].voiceLoop;
+    const unsigned hz = hwFreq(slot);
+    const uint32_t bytes = 4 + sm->samples / 2;
+    const int id = soundPlaySample(sm->hw, SoundFormat_ADPCM, (bytes + 3) & ~3u, (uint16_t)hz, (uint8_t)hwVol(slot), 64, loop, 1);
+    if (id < 0) return 0;
+    s_sl[slot].hwId = (int16_t)id;
+    s_sl[slot].hwEnd = loop ? 0 : platform_get_time_ms() + (uint32_t)(((uint64_t)sm->samples * 1000u) / hz) + 40;
+    return 1;
+}
+#endif
+
 void sr_sndPlay(int slot, int loops)
 {
     if (!s_sfxReady || slot < 0 || slot >= SFX_SLOTS || !s_smp[slot].data) return;
     if (loops == 0) s_sl[slot].voiceMode = 0;
+#if SFX_HW
+    if (hwPlay(slot)) return;
+#endif
     const int cs = enterCriticalSection();
     const int i = pickVoice(slot);
     SfxVoice *v = &s_sv[i];
@@ -448,6 +512,10 @@ void sr_sndPlay(int slot, int loops)
 void sr_sndHalt(int slot)
 {
     if (!s_sfxReady) return;
+#if SFX_HW
+    for (int k = 0; k < SFX_SLOTS; k++)
+        if (slot < 0 || slot == k) hwStop(k);
+#endif
     const int cs = enterCriticalSection();
     for (int i = 0; i < SFX_VOICES; i++)
         if (s_sv[i].active && (slot < 0 || s_sv[i].slot == slot)) {
@@ -460,6 +528,13 @@ void sr_sndHalt(int slot)
 
 static void liveUpdate(int slot, int what) /* 0 volume, 1 pitch */
 {
+#if SFX_HW
+    if (s_sfxReady && hwAlive(slot)) {
+        if (what == 0) soundSetVolume(s_sl[slot].hwId, (uint8_t)((s_sl[slot].voiceMode && s_sl[slot].voiceLoop && volOf(slot) < SFX_FAR_VOL) ? 0 : hwVol(slot)));
+        else soundSetFreq(s_sl[slot].hwId, (uint16_t)hwFreq(slot));
+        return;
+    }
+#endif
     const int i = s_sl[slot].voice;
     if (!s_sfxReady || i < 0 || s_sv[i].slot != slot || !s_sv[i].active) return;
     if (what == 0) s_sv[i].vol = volOf(slot);
