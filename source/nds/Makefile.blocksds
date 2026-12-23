@@ -12,7 +12,11 @@ ARM_NONE_EABI_PATH       ?= $(WONDERFUL_TOOLCHAIN)/toolchain/gcc-arm-none-eabi/b
 
 include Makefile.common
 
-ARM7ELF   ?= $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf
+# The two-DS link (net_nds.c) needs the ARM7 core with DSWiFi; an SDK without it keeps the maxmod-only core (no link test)
+ARM7ELF   ?= $(BLOCKSDS)/sys/arm7/main_core/arm7_dswifi_maxmod.elf
+ifeq ($(wildcard $(ARM7ELF)),)
+ARM7ELF   := $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf
+endif
 GAME_ICON ?= $(BLOCKSDS)/sys/icon.gif
 SPECS     ?= $(BLOCKSDS)/sys/crts/ds_arm9.specs
 NDSTOOL   ?= $(BLOCKSDS)/tools/ndstool/ndstool
@@ -28,10 +32,10 @@ ARCH := -mthumb -mcpu=arm946e-s+nofp
 
 CFLAGS := -std=gnu11 -O2 -g $(ARCH) -ffunction-sections -fdata-sections -specs=$(SPECS) \
           -D__NDS__ -D__BLOCKSDS__ $(GAME_DEFS) $(GAME_INCS) \
-          -I$(BLOCKSDS)/libs/libnds/include -I$(BLOCKSDS)/libs/maxmod/include $(WARN_OFF) $(EXTRA_CFLAGS)
+          -I$(BLOCKSDS)/libs/libnds/include -I$(BLOCKSDS)/libs/maxmod/include -I$(BLOCKSDS)/libs/dswifi/include $(WARN_OFF) $(EXTRA_CFLAGS)
 
-LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map \
-           -Wl,--start-group -lmm9 -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
+LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -L$(BLOCKSDS)/libs/dswifi/lib -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map \
+           -Wl,--start-group -lmm9 -ldswifi9 -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
 
 # Fast maths (source/nds/fastmath, user 2026-12-20). FASTMATH=all (default): the integer divides on the hardware divider (hwdiv.s)
 # and the float kit of dsmath, wrapped over __aeabi and libm calls (the game's shared logic has no float: the

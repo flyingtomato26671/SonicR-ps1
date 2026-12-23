@@ -119,6 +119,7 @@ static void fpsTick(void)
 }
 
 extern int g_ndsFrontDiag[3], g_ndsPalShared;
+extern void ndsNetLinkTest(void);
 void platform_frame(uint32_t frameStartMs)
 {
     static int s_vblStarted;
@@ -572,6 +573,12 @@ int main(void)
         sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr (sd:/sonicr on a DSi).");
     }
     iprintf("stage 3: card ok\n"); stagePause(); STAGE_HALT(3);
+
+    {   /* L + R + X at power-on: the two-DS link test (net_nds.c) */
+        scanKeys();
+        const uint32_t k = keysHeld();
+        if ((k & KEY_L) && (k & KEY_R) && (k & KEY_X)) ndsNetLinkTest();
+    }
 
     return callOnStack(gameEntry);
 }
