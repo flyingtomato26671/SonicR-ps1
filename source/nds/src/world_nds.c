@@ -429,10 +429,19 @@ static struct ModelLists *modelLists(const struct SrRacerModel *m)
         if (s_ml[i].m == m && s_ml[i].verts == m->verts && s_ml[i].faces == m->faces) return &s_ml[i];
     struct ModelLists *e = &s_ml[next];
     next = (next + 1) % N_ML;
-    for (unsigned l = 0; l < SR_RACER_LIMBS; l++) free(e->limb[l].w);
+    for (unsigned l = 0; l < SR_RACER_LIMBS; l++) free(e->limb[l].w), free(e->limb[l].cpos); /* cpos leaked before: a heap hole per race */
     memset(e, 0, sizeof *e);
     e->m = m, e->verts = m->verts, e->faces = m->faces;
     return e;
+}
+
+/* the racers' baked lists go before a racer block is read: they sat between races in the heap and left no room for the next block */
+void ndsRacerListsFree(void)
+{
+    for (unsigned i = 0; i < N_ML; i++) {
+        for (unsigned l = 0; l < SR_RACER_LIMBS; l++) free(s_ml[i].limb[l].w), free(s_ml[i].limb[l].cpos);
+        memset(&s_ml[i], 0, sizeof s_ml[i]);
+    }
 }
 
 static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists *ml, int mirror, uint32_t key)

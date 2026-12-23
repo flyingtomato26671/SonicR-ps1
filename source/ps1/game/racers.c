@@ -115,6 +115,9 @@ static uint32_t packSizes(int c, uint32_t *used)
     return (uint32_t)n;
 }
 
+#ifdef SONICR_NDS
+extern void ndsRacerListsFree(void);
+#endif
 static void racersRead(int key);
 
 void sr_racersLoad(void)
@@ -184,6 +187,9 @@ static void racersReadOnce(int key, int whole)
     s_block = NULL;
     s_blockBytes = 0;
     memset(s_model, 0, sizeof(s_model));
+#ifdef SONICR_NDS
+    ndsRacerListsFree();
+#endif
     uint32_t size[SR_RACER_MODELS], used[SR_RACER_MODELS], total = 0;
     for (int c = 0; c < SR_RACER_MODELS; c++) {
         if (!(key >> c & 1)) continue;
