@@ -1522,7 +1522,7 @@ void ndsWorldDraw(void)
         bindCourse(pack);
         s_gen = gen;
     }
-    ndsTexAnim();
+    /* ndsTexAnim() is not called: it switches the texture banks to LCD while the engine renders (the screen flickered sky blue) */
     sr_courseDoors(); /* the ring doors' faces follow the game's state (P12c) */
     if (ndsRacerDirty()) {
         /* the race's characters were read after the bind (or a rematch changed them): once their uploads have stopped for

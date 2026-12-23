@@ -387,14 +387,18 @@ static void collectEnvFaces(void)
         const int32_t zs = (ez[ia] + ez[ib] + ez[id]) / 3;
         o->z = (uint16_t)(zs < 0 ? 0 : zs > 0x1FFFE ? 0xFFFF : zs >> 1);
         o->quad = 0, o->racer = 0;
-        o->tpage = g_srFrontEnvTex[0], o->clut = g_srFrontEnvTex[1];
+        o->tpage = 0xFFFF, o->clut = 0; /* no texture: solid colours (user, 2026-12-22: the reflection lagged), shaded by the facing */
         for (int k = 0; k < 3; k++) {
-            int u, v;
-            envUV(m, &mesh->v[vi[k]], &u, &v);
+            const struct SrEnvVertex *pv = &mesh->v[vi[k]];
+            const int32_t tn2 = (pv->nx * m[2] + (-pv->ny) * m[6] + pv->nz * m[10]) / 4096;
+            int dot = -tn2; /* 4096: facing the eye */
+            dot = dot < 0 ? 0 : dot > 4096 ? 4096 : dot;
+            const int sh = 10 + (21 * dot >> 12); /* 10..31 */
             const int red = mesh->red && ((mesh->red[vi[k] >> 5] >> (vi[k] & 31)) & 1);
+            const unsigned r = !mesh->red ? sh : red ? sh : 0, g = !mesh->red ? sh * 24 / 31 : red ? sh / 8 : sh / 8, b = !mesh->red ? sh * 8 / 31 : red ? 0 : sh;
             o->x[k] = (int16_t)(esx[vi[k]] >> 1), o->y[k] = (int16_t)(esy[vi[k]] >> 1);
-            o->rgb[k] = (uint16_t)gx15(!mesh->red ? 0x808080u : red ? 0x0000FFu : 0xFF0000u);
-            o->u[k] = (uint16_t)(u * 16 + 8), o->v[k] = (uint16_t)(v * 16 + 8);
+            o->rgb[k] = (uint16_t)(r | g << 5 | b << 10);
+            o->u[k] = o->v[k] = 0;
         }
     }
 }
@@ -403,16 +407,18 @@ static void collectEnvFaces(void)
 static void drawModelFace(const struct MFace *mf)
 {
     const int quad = mf->quad, nc = quad ? 4 : 3;
-    const NdsTexSlot *ts = faceTex(mf->tpage, mf->clut, mf->racer);
-    if (!ts || !ts->tex) return;
-    const unsigned sh = (ts->tex >> 30) & 1; /* a half-size page: the coordinates halve */
+    const int solid = mf->tpage == 0xFFFF; /* the env-mapped models: solid colours */
+    const NdsTexSlot *ts = solid ? 0 : faceTex(mf->tpage, mf->clut, mf->racer);
+    if (!solid && (!ts || !ts->tex)) return;
+    const unsigned sh = solid ? 0 : (ts->tex >> 30) & 1; /* a half-size page: the coordinates halve */
     const int z = -100 - (s_seq++ * s_step);
     polyFormat(SR_FB_OPAQUE);
-    bind(ts);
+    if (solid) GFX_TEX_FORMAT = 0, s_lastTex = 0;
+    else bind(ts);
     GFX_BEGIN = quad ? 1 : 0;
     for (int k = 0; k < nc; k++) {
         GFX_COLOR = mf->rgb[k];
-        GFX_TEX_COORD = (uint32_t)((mf->u[k] >> sh) & 0xFFFF) | ((uint32_t)(mf->v[k] >> sh) << 16);
+        if (!solid) GFX_TEX_COORD = (uint32_t)((mf->u[k] >> sh) & 0xFFFF) | ((uint32_t)(mf->v[k] >> sh) << 16);
         GFX_VERTEX16 = ((uint32_t)(uint16_t)fy(mf->y[k]) << 16) | (uint16_t)fx(mf->x[k]);
         GFX_VERTEX16 = (uint16_t)z;
     }
@@ -442,7 +448,7 @@ void ndsFrontDraw(void)
             }
             if (near > hole) hole = near;
         }
-        iris = nblack >= 24; /* the ring is 32 segments; a lone black quad (select-mode screen) is not it */
+        iris = nblack >= 8; /* the ring is 32 segments (a few may be culled); a lone black quad (select-mode screen) is not it */
         const int closed = iris && hole <= 6; /* a few pixels (the ring's inner corners, taxicab distance) */
         if ((closed || (s_closedPrev && !closed)) && g_ndsVramRev != s_revSeen) {
             ndsFrontReset(); /* from nothing: only what the new screen asks for gets memory */
@@ -463,7 +469,6 @@ void ndsFrontDraw(void)
     const int podium = g_srFrontPodium && g_srFrontPodiumCount > 0;
     if (podium) requestRacerPages(); /* before the models: the podium racer is what the screen is for, and the first asked get the memory */
     if (models) requestModelPages();
-    if (env) (void)faceTex(g_srFrontEnvTex[0], g_srFrontEnvTex[1], 0);
     ndsFrontCommit();
     memset(s_mtc, 0, sizeof s_mtc); /* the commit may have moved the slots */
     if (models || podium) collectModelFaces(); else s_nmf = 0;
