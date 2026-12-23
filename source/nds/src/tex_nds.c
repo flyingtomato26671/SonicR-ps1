@@ -309,15 +309,50 @@ static void fillPal(unsigned clut, unsigned depth, uint32_t top)
     for (unsigned i = 0; i < n; i++) dst[i] = (s && (int)i < room) ? (uint16_t)(s[i] & 0x7FFF) : 0;
 }
 
+/* Palettes that look alike share one slot (user, 2026-12-22): every entry within a few steps of a 5-bit channel, and the same
+ * transparent entry 0. The racers' two CLUTs change with the weather and are never shared. */
+#define PAL_DONE_MAX 640
+static struct { uint16_t clut, off; uint8_t depth; } s_palDone[PAL_DONE_MAX];
+static unsigned s_palDoneN;
+int g_ndsPalShared;
+
+static int palClose(unsigned a, unsigned b, unsigned n, int tol)
+{
+    int ra = 0, rb = 0;
+    const uint16_t *pa = shadowAt((int)(a & 63) * 16, (int)(a >> 6), &ra), *pb = shadowAt((int)(b & 63) * 16, (int)(b >> 6), &rb);
+    if (!pa || !pb || ra < (int)n || rb < (int)n) return 0;
+    for (unsigned i = 0; i < n; i++) {
+        const int x = pa[i] & 0x7FFF, y = pb[i] & 0x7FFF;
+        if (x == y) continue;
+        if (i == 0 || !x || !y) return 0; /* the transparent entry (0x0000) must agree */
+        int d = (x & 31) - (y & 31);
+        if (d > tol || d < -tol) return 0;
+        d = ((x >> 5) & 31) - ((y >> 5) & 31);
+        if (d > tol || d < -tol) return 0;
+        d = ((x >> 10) & 31) - ((y >> 10) & 31);
+        if (d > tol || d < -tol) return 0;
+    }
+    return 1;
+}
+
 static int allocPalette(unsigned clut, unsigned depth)
 {
     if (s_palOff[clut] != 0xFFFE) return s_palOff[clut] == 0xFFFF ? -1 : (int)s_palOff[clut] * 16;
     unsigned n = depth ? 256 : 16;
     unsigned align = depth ? 512 : 32;
+    const int shareable = (clut >> 6) != 509 && (clut >> 6) != 510;
+    if (shareable)
+        for (unsigned i = 0; i < s_palDoneN; i++)
+            if (s_palDone[i].depth == depth && palClose(clut, s_palDone[i].clut, n, depth ? 1 : 2)) {
+                s_palOff[clut] = s_palDone[i].off;
+                g_ndsPalShared++;
+                return (int)s_palOff[clut] * 16;
+            }
     uint32_t top = (s_palTop + align - 1) & ~(align - 1);
     if (top + n * 2 > 64 * 1024) { s_palOff[clut] = 0xFFFF; return -1; }
     fillPal(clut, depth, top);
     s_palOff[clut] = (uint16_t)(top / 16);
+    if (shareable && s_palDoneN < PAL_DONE_MAX) s_palDone[s_palDoneN].clut = (uint16_t)clut, s_palDone[s_palDoneN].off = (uint16_t)(top / 16), s_palDone[s_palDoneN++].depth = (uint8_t)depth;
     s_palTop = top + n * 2;
     g_ndsGx.pals++;
     return (int)top;
@@ -494,7 +529,7 @@ int ndsTexBind(const uint8_t *pack)
 
     for (unsigned i = 0; i < 128; i++) s_pageOff[i] = -2;
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
-    s_texTop = s_palTop = 0;
+    s_texTop = s_palTop = 0, s_palDoneN = 0, g_ndsPalShared = 0;
     s_owner = 1;
     g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
 
@@ -540,7 +575,7 @@ int ndsTexBind(const uint8_t *pack)
     }
     for (unsigned i = 0; i < 128; i++) s_pageOff[i] = -2;
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
-    s_texTop = s_palTop = 0;
+    s_texTop = s_palTop = 0, s_palDoneN = 0, g_ndsPalShared = 0;
     g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
     g_ndsPageN = 0;
     layoutCourse(pack, tref, n);
@@ -674,7 +709,7 @@ static void frontReset(void)
 {
     for (unsigned i = 0; i < 128; i++) s_pageOff[i] = -2;
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
-    s_texTop = s_palTop = 0;
+    s_texTop = s_palTop = 0, s_palDoneN = 0, g_ndsPalShared = 0;
     s_nfs = s_nPending = 0;
     memset(s_shrink, 0, sizeof s_shrink);
     memset(s_pageSC, 5, sizeof s_pageSC);

@@ -151,6 +151,7 @@ static uint32_t s_mrgb[MAXV];
 static struct MFace s_mf[MAXFACES];
 static unsigned s_nmf;
 static unsigned s_modelsDrawn;
+int g_ndsFrontDiag[3]; /* prims, model faces (all kinds), env faces: stats page 1 in the menus */
 
 static inline uint32_t chan8(int b) { return (uint32_t)(b < 0 ? 0 : b > 255 ? 255 : b); }
 
@@ -479,6 +480,7 @@ void ndsFrontDraw(void)
         if (s_step < 1) s_step = 1;
     }
     s_modelsDrawn = 0;
+    g_ndsFrontDiag[0] = n, g_ndsFrontDiag[1] = (int)s_nmf, g_ndsFrontDiag[2] = env ? g_srFrontEnv.active : 0;
     unsigned mi = 0;
 
     glClearColor(0, 0, 0, 31);

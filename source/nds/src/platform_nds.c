@@ -118,6 +118,7 @@ static void fpsTick(void)
     }
 }
 
+extern int g_ndsFrontDiag[3], g_ndsPalShared;
 void platform_frame(uint32_t frameStartMs)
 {
     static int s_vblStarted;
@@ -160,13 +161,14 @@ void platform_frame(uint32_t frameStartMs)
             if (page == 0) {
                 snprintf(l[0], 32, "[1/4] FPS %2u/60 work %2dms", s_fps60, shownWork);
                 snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
-                snprintf(l[2], 32, "trk f%d mrg%d strip%d", g_ndsGx.faces, g_ndsGx.stripFaces, g_ndsGx.strips);
+                if (g_ndsFrontDiag[0] > 0 && g_ndsGx.faces == 0) snprintf(l[2], 32, "menu prim%d mf%d env%d", g_ndsFrontDiag[0], g_ndsFrontDiag[1], g_ndsFrontDiag[2]);
+                else snprintf(l[2], 32, "trk f%d mrg%d strip%d", g_ndsGx.faces, g_ndsGx.stripFaces, g_ndsGx.strips);
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d kept%d%%", g_ndsGx.polyRam, g_ndsGx.vtxRam, (int)(g_ndsShare * 100 / 256));
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
                 snprintf(l[6], 32, "skip v%d p%d t%d wide %s", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT, g_ndsWide ? "on" : "off");
             } else if (page == 4) { /* every texture page: owner, bits, KiB, h = halved */
-                snprintf(l[0], 32, "[5/5] pages %d/512K pal %d", g_ndsGx.texKb, g_ndsGx.pals);
+                snprintf(l[0], 32, "[5/5] pg%dK pal%d shr%d", g_ndsGx.texKb, g_ndsGx.pals, g_ndsPalShared);
                 for (int r = 1; r < 7; r++) l[r][0] = 0;
                 for (int i = 0; i < g_ndsPageN; i++) {
                     const struct NdsPageInfo *pi = &g_ndsPageInfo[i];
