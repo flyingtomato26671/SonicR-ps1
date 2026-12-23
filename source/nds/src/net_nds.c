@@ -25,6 +25,8 @@
 #define iprintf printf
 #endif
 
+extern uint32_t ndsTicks(void);
+
 #define NET_GAME_ID 0x52434E53u /* "SNCR" */
 #define NET_HOST_BYTES 16
 #define NET_CLIENT_BYTES 16
@@ -148,8 +150,6 @@ static void clientLoop(void)
     }
     Wifi_IdleMode();
 }
-
-extern uint32_t ndsTicks(void);
 
 void ndsNetLinkTest(void)
 {
