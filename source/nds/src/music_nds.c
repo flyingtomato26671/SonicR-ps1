@@ -51,11 +51,11 @@ static int s_started; /* mmInit and the stream are up */
  * The calls come from the game in the main thread; the callback runs in the interrupt, so a voice changes under a
  * critical section. */
 #define SFX_VOICES  8
-/* SFX_HW=1 (default): the effects play on the DS's own sound channels (IMA-ADPCM in hardware, the ARM7 runs them) instead of being
+/* SFX_HW=1: the effects play on the DS's own sound channels (IMA-ADPCM in hardware, the ARM7 runs them) instead of being
  * mixed in the ARM9's stream interrupt (user, 2026-12-22). A play that finds no free channel falls back to the software voices
  * below. make ... CFLAGS+=-DSFX_HW=0 goes back to the software mixer alone. */
 #ifndef SFX_HW
-#define SFX_HW 1
+#define SFX_HW 0 /* off by default since 2026-12-23: the music and the effects clicked on the console (make SFX_HW=1 to try it again) */
 #endif
 #define SFX_FAR_VOL 20 /* of 256: a looping voice quieter than this (about -22 dB) is skipped by the mixer (user, 2026-12-18) */
 #define SFX_SLOTS   64

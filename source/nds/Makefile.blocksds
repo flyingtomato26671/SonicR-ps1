@@ -13,10 +13,19 @@ ARM_NONE_EABI_PATH       ?= $(WONDERFUL_TOOLCHAIN)/toolchain/gcc-arm-none-eabi/b
 include Makefile.common
 
 # The two-DS link (net_nds.c) needs the ARM7 core with DSWiFi; an SDK without it keeps the maxmod-only core (no link test)
+# NET=0: the maxmod-only core and no link code (the audio of an earlier build); SFX_HW=1: the effects on hardware channels
+NET       ?= 1
+SFX_HW    ?= 0
+ifeq ($(NET),0)
+ARM7ELF   ?= $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf
+EXTRA_CFLAGS += -DNDS_NO_NET
+else
 ARM7ELF   ?= $(BLOCKSDS)/sys/arm7/main_core/arm7_dswifi_maxmod.elf
 ifeq ($(wildcard $(ARM7ELF)),)
 ARM7ELF   := $(BLOCKSDS)/sys/arm7/main_core/arm7_maxmod.elf
 endif
+endif
+EXTRA_CFLAGS += -DSFX_HW=$(SFX_HW)
 GAME_ICON ?= $(BLOCKSDS)/sys/icon.gif
 SPECS     ?= $(BLOCKSDS)/sys/crts/ds_arm9.specs
 NDSTOOL   ?= $(BLOCKSDS)/tools/ndstool/ndstool

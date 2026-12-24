@@ -24,7 +24,7 @@
 
 int g_ndsRemoteSlot = -1; /* the AI slot the other console's player drives (-1: none); read by net_should_run_physics (twin/null_net.c) */
 
-#ifdef __BLOCKSDS__
+#if defined(__BLOCKSDS__) && !defined(NDS_NO_NET)
 #include <dswifi9.h>
 #include <nds.h>
 #include <stdio.h>
@@ -57,6 +57,12 @@ static volatile int s_racing;  /* the race tick has been running: the pose is wh
 static PosePkt s_poseBuf[2];   /* the last packet from the other console; s_poseSeq & 1 is the finished one */
 static volatile uint32_t s_poseSeq, s_poseGot;
 static volatile uint32_t s_rxPoses;
+/* the race setup's barrier: each console says which racer it chose (a = charId + 1) and whether it is in the setup (b) */
+#define NET_READY_MAGIC 0x59444152u
+static volatile uint32_t s_remChar, s_remSetup, s_remReadyCount;
+static uint32_t s_localChar, s_inSetup, s_setupStart, s_lastTickFrame, s_frames;
+static void sendReady(void);
+
 
 static void takePose(int base, int len)
 {
@@ -81,6 +87,7 @@ static void fromClient(Wifi_MPPacketType type, int aid, int base, int len)
     NetPkt p;
     if (len < (int)sizeof p) return;
     Wifi_RxRawReadPacket((uint32_t)base, sizeof p, &p);
+    if (p.magic == NET_READY_MAGIC) { s_remChar = p.a, s_remSetup = p.b; s_remReadyCount++; return; }
     if (p.magic != 0x52504C59u) return;
     s_rxReply++;
     s_lastReplySeq = p.a; /* the host's own sequence number, echoed */
@@ -98,6 +105,11 @@ static void fromHost(Wifi_MPPacketType type, int base, int len)
     }
     if (len < (int)sizeof p) return;
     Wifi_RxRawReadPacket((uint32_t)base, sizeof p, &p);
+    if (p.magic == NET_READY_MAGIC) {
+        s_remChar = p.a, s_remSetup = p.b; s_remReadyCount++;
+        if (!s_racing) sendReady();
+        return;
+    }
     if (p.magic != 0x434D4421u) return;
     if (s_lastSeq && p.seq != s_lastSeq + 1) s_gaps += p.seq - s_lastSeq - 1;
     s_lastSeq = p.seq;
@@ -201,7 +213,7 @@ static void clientLoop(void)
 /* ---- the race: the other console's player on an AI slot ---- */
 static NetDeltaSendState s_sendState;
 static NetDeltaRecvState s_recvState;
-static uint32_t s_sendSeq, s_appliedSeq, s_lastTickFrame, s_frames;
+static uint32_t s_sendSeq, s_appliedSeq;
 
 static int peerAlive(void)
 {
@@ -217,6 +229,38 @@ static void sendPose(void)
     net_delta_encode(&s_sendState, &g_playerBase[0], 0, 1, pk.body, (int)sizeof pk.body);
     if (s_link == 1) Wifi_MultiplayerHostCmdTxFrame(&pk, sizeof pk);
     else Wifi_MultiplayerClientReplyTxFrame(&pk, sizeof pk);
+}
+
+
+static void sendReady(void)
+{
+    NetPkt p = {NET_READY_MAGIC, ++s_sendSeq, s_localChar, s_inSetup};
+    if (s_link == 1) {
+        if (Wifi_MultiplayerGetNumClients() > 0) Wifi_MultiplayerHostCmdTxFrame(&p, sizeof p);
+    } else {
+        Wifi_MultiplayerClientReplyTxFrame(&p, sizeof p);
+    }
+}
+
+/* Race setup (race_setup.c, before the racers are made): both consoles wait for each other here, so the race starts together,
+ * and the other player's racer is the one he chose. Gives up after ten seconds (the race then goes on without a partner). */
+void ndsNetSetupChars(void)
+{
+    if (!s_link || g_numPlayers != 5 || g_raceType != RACE_GP || !peerAlive()) return;
+    s_localChar = (uint32_t)(g_playerBase[0].charId + 1), s_inSetup = 1, s_setupStart = s_frames;
+    s_racing = 0;
+    const uint32_t seen = s_remReadyCount;
+    s_remSetup = 0;
+    uint32_t got = 0, extra = 0;
+    for (uint32_t waited = 0; waited < 600 && extra < 12; waited++) {
+        swiWaitForVBlank();
+        s_frames++;
+        sendReady();
+        if (!got && s_remReadyCount != seen && s_remSetup) got = 1;
+        if (got) extra++; /* a few more of ours, so the other side sees it too */
+        if (!peerAlive()) return;
+    }
+    if (got && s_remChar >= 1 && s_remChar <= 10) g_playerBase[NET_REMOTE_SLOT].charId = (short)(s_remChar - 1);
 }
 
 /* every tick of a Grand Prix race, before the racers move (main.c) */
@@ -241,17 +285,15 @@ void ndsNetRaceTick(void)
     }
 }
 
-/* every frame: outside a race the link only has to be kept alive */
+/* every frame: outside a race the link only has to be kept alive (and say whether this console is in a race setup) */
 void ndsNetFrame(void)
 {
     s_frames++;
     if (!s_link) return;
     if (s_frames - s_lastTickFrame < 4) return; /* the race tick is running */
     s_racing = 0;
-    if (s_link == 1 && Wifi_MultiplayerGetNumClients() > 0) {
-        NetPkt p = {0x434D4421u, ++s_sendSeq, 0, 0};
-        Wifi_MultiplayerHostCmdTxFrame(&p, sizeof p);
-    }
+    if (s_inSetup && ((s_lastTickFrame > s_setupStart && s_frames - s_lastTickFrame > 180) || s_frames - s_setupStart > 1500)) s_inSetup = 0;
+    if (s_link == 1) sendReady();
 }
 
 void ndsNetLinkTest(void)
@@ -274,6 +316,7 @@ void ndsNetLinkTest(void)
 }
 #else
 void ndsNetLinkTest(void) {}
+void ndsNetSetupChars(void) {}
 void ndsNetRaceTick(void) {}
 void ndsNetFrame(void) {}
 #endif

@@ -367,6 +367,9 @@ skip_to_init:
         pl->angleYaw = yawVel;                                   /* yaw */
     }
 
+#ifdef SONICR_NDS
+    { extern void ndsNetSetupChars(void); ndsNetSetupChars(); } /* the two-DS link: wait for the other console, take its racer */
+#endif
     /* Init player slots (0x4717E8) */
     for (int p = 0; p < g_numPlayers; p++) {
         Player *pl = &g_playerBase[p];
